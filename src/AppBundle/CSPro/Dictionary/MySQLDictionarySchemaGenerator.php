@@ -68,7 +68,13 @@ class MySQLDictionarySchemaGenerator {
 
 
         DictionarySchemaHelper::updateProcessCasesOptions($dictionary, $processCasesOptions);
-        $this->schema = new Schema();
+        // Community layer: utf8mb4 tables on MySQL. Doctrine DBAL defaults to
+        // "utf8" (3 bytes per character in MySQL), which rejects emoji and
+        // other 4-byte characters typed on tablets (error 1366). Other
+        // platforms ignore these options.
+        $schemaConfig = new \Doctrine\DBAL\Schema\SchemaConfig();
+        $schemaConfig->setDefaultTableOptions(['charset' => 'utf8mb4', 'collation' => 'utf8mb4_unicode_ci']);
+        $this->schema = new Schema([], [], $schemaConfig);
         $this->createDefaultTables();
         $parentLevel = null;
         //TODO check for Charset | Collation | comment

@@ -27,6 +27,13 @@ _Nothing yet._
 
 ### Fixed
 
+- **Breakout stopped by an emoji or another 4-byte character** (error
+  `1366 Incorrect string value: '\xF0\x9F…' for column …`). Breakout tables on
+  MySQL were created in `utf8` (Doctrine's default, 3 bytes per character in
+  MySQL). New tables are now created in `utf8mb4`, the connection uses
+  `utf8mb4`, and each breakout converts the existing tables of its dictionary
+  once (`ALTER TABLE … CONVERT TO CHARACTER SET utf8mb4`); tables already in
+  `utf8mb4` are left alone. Fixed in place on this version on 2026-12-09.
 - **Breakout stopped after a dictionary change on a MySQL or SQL Server
   target.** When a dictionary changes, its breakout tables are dropped and
   recreated; the drop was written in PostgreSQL syntax

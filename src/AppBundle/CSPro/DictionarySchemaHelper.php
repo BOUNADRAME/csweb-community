@@ -79,6 +79,10 @@ class DictionarySchemaHelper {
             if ($driver !== 'pdo_sqlsrv') {
                 $this->connectionParams['driverOptions'] = [\PDO::ATTR_TIMEOUT => self::CONNECT_TIMEOUT];
             }
+            // 4-byte characters (emoji) must reach MySQL intact.
+            if ($driver === 'pdo_mysql') {
+                $this->connectionParams['charset'] = 'utf8mb4';
+            }
             return true;
         } else {
             $this->connectionParams = null;
@@ -165,6 +169,9 @@ class DictionarySchemaHelper {
                 return $this->initialized;
             }
             $this->conn = DriverManager::getConnection($this->connectionParams, $this->config);
+            if ($checkDictionarySchema) {
+                $this->convertTablesToUtf8mb4();
+            }
             if ($checkDictionarySchema && !$this->IsValidSchema()) { //thread never should call using checkDictionarySchema as true
 //drop all the tables that exist.
                 $this->cleanDictionarySchema();
@@ -270,6 +277,46 @@ class DictionarySchemaHelper {
                 $failedTable !== null ? 'dropping table "' . $failedTable . '"' : 'listing its tables',
                 self::shortError($e)
             ), 0, $e);
+        }
+    }
+
+    /**
+     * Community layer: tables created before the utf8mb4 fix are in MySQL's
+     * 3-byte "utf8", so an emoji typed on a tablet stops the breakout with
+     * "1366 Incorrect string value". Convert this dictionary's tables once;
+     * tables already in utf8mb4 are left alone, so later runs cost one query.
+     */
+    private function convertTablesToUtf8mb4(): void {
+        $platform = $this->conn->getDatabasePlatform();
+        if (!$platform instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform) {
+            return;
+        }
+        $prefix = strtolower(str_replace(" ", "_", str_replace("_DICT", "", $this->dictionaryName))) . '_';
+        try {
+            $rows = $this->conn->fetchAllAssociative(
+                "SELECT TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'"
+            );
+        } catch (\Exception $e) {
+            $this->logger->warning('Could not check the character set of the breakout tables of ' . $this->dictionaryName . ': ' . $e->getMessage());
+            return;
+        }
+        foreach ($rows as $row) {
+            $name = $row['TABLE_NAME'];
+            $collation = (string) $row['TABLE_COLLATION'];
+            if (substr(strtolower($name), 0, strlen($prefix)) !== $prefix || stripos($collation, 'utf8mb4') === 0) {
+                continue;
+            }
+            try {
+                $this->conn->executeStatement('ALTER TABLE ' . $platform->quoteIdentifier($name)
+                    . ' CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+                $this->logger->info("Breakout table $name converted from $collation to utf8mb4");
+            } catch (\Exception $e) {
+                throw new \RuntimeException(sprintf(
+                    'Table "%s" of dictionary %s in database "%s" must be converted to utf8mb4 to accept emoji and other 4-byte characters, but the conversion failed: %s',
+                    $name, $this->dictionaryName, $this->connectionParams['dbname'] ?? '?', self::shortError($e)
+                ), 0, $e);
+            }
         }
     }
 
