@@ -18,7 +18,7 @@ Guide de déploiement Docker pour **environnement de production**.
 
 ---
 
-import { CloneCommand, LatestTag } from '../../../components'
+import { CloneCommand, LatestTag, UpdateCommand } from '../../../components'
 
 ## Configuration Production
 
@@ -361,25 +361,21 @@ FLUSH PRIVILEGES;
 
 ### Procédure de Mise à Jour
 
-```bash
-cd /home/csweb/csweb-community
+Sauvegardez d'abord la base (`./backup.sh` ou `mysqldump`), puis passez à la dernière
+version de votre ligne. Les données restent dans le volume MySQL : ne lancez **jamais**
+`docker compose down -v`, qui le supprime.
 
-# 1. Backup avant mise à jour
-./backup.sh
+CSWeb 8.0 (LTS, CSPro 8.0) :
 
-# 2. Pull dernière version
-git pull origin master
+<UpdateCommand line="8.0" dir="/home/csweb/csweb-community" />
 
-# 3. Rebuild images
-docker compose build --no-cache
+CSWeb 8.1 (Current, CSPro 8.1) :
 
-# 4. Redémarrer
-docker compose down
-docker compose up -d
+<UpdateCommand line="8.1" dir="/home/csweb/csweb-community" />
 
-# 5. Vérifier
-docker compose logs -f
-```
+Vérifiez ensuite : `docker compose ps` (conteneurs `healthy`), puis une synchronisation.
+Ne mélangez pas les lignes : un tag `v8.1.*` sur un serveur 8.0 coupe la synchronisation
+des appareils CSPro 8.0.
 
 ---
 

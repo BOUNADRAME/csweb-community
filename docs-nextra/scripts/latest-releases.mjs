@@ -42,8 +42,44 @@ try {
   }
   if (Object.keys(result.lines).length === 0) throw new Error('no release tags found')
 
+  // Newest cPanel package of each line (a release asset csweb-X.Y.Z-cpanel.zip).
+  // The previous value is kept when GitHub's API cannot be reached.
+  let previous = {}
+  try { previous = JSON.parse(readFileSync(out, 'utf8')).lines || {} } catch {}
+  let releases = null
+  try {
+    const res = await fetch('https://api.github.com/repos/BOUNADRAME/csweb-community/releases?per_page=50', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'csweb-docs-build' },
+      signal: AbortSignal.timeout(20000),
+    })
+    if (res.ok) releases = await res.json()
+  } catch {}
+  for (const [ver, line] of Object.entries(result.lines)) {
+    let best = null
+    for (const rel of releases || []) {
+      if (rel.draft) continue
+      for (const asset of rel.assets || []) {
+        const m = asset.name.match(/^csweb-(\d+\.\d+\.\d+)-cpanel\.zip$/)
+        if (!m || !m[1].startsWith(ver + '.')) continue
+        if (!best || semverKey(m[1]).localeCompare(semverKey(best.version)) > 0) {
+          const base = `https://github.com/BOUNADRAME/csweb-community/releases/download/${rel.tag_name}/`
+          const names = (rel.assets || []).map(a => a.name)
+          best = {
+            version: m[1],
+            zip: base + asset.name,
+            sha256: names.includes(asset.name + '.sha256') ? base + asset.name + '.sha256' : null,
+            pdf: names.includes('INSTALL-cPanel.pdf') ? base + 'INSTALL-cPanel.pdf' : null,
+            sizeMB: Math.round(asset.size / 1048576),
+          }
+        }
+      }
+    }
+    const cpanel = releases ? best : previous[ver]?.cpanel
+    if (cpanel) line.cpanel = cpanel
+  }
+
   writeFileSync(out, JSON.stringify(result, null, 2) + '\n')
-  console.log('latest-releases.json:', Object.values(result.lines).map(l => l.tag).join(', '))
+  console.log('latest-releases.json:', Object.values(result.lines).map(l => l.tag + (l.cpanel ? ' (cPanel ' + l.cpanel.version + ')' : '')).join(', '))
 } catch (e) {
   console.warn('latest-releases: keeping the committed file (' + e.message + ')')
 }

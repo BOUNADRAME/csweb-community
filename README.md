@@ -35,9 +35,13 @@
 
 ## Quick Start
 
+Choisissez la ligne selon la version de CSPro des tablettes : `8.1.x` pour CSPro 8.1,
+`8.0.x` pour CSPro 8.0. Chaque branche porte la dernière version publiée de sa ligne
+(versions et tags : [Choisir sa version](https://bounadrame.github.io/csweb-community/getting-started/choose-version/)).
+
 ```bash
-# 1. Cloner le projet
-git clone https://github.com/BOUNADRAME/csweb-community.git
+# 1. Cloner la ligne voulue (ici CSPro 8.1 ; pour CSPro 8.0 : -b 8.0.x)
+git clone -b 8.1.x --depth 1 https://github.com/BOUNADRAME/csweb-community.git
 cd csweb-community
 
 # 2. Configurer l'environnement
