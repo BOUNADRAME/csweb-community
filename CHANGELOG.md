@@ -68,6 +68,9 @@ Breakout history instead of one log file per run.
   response adds `status`, `casesProcessed` and `summary`. A second call while
   the dictionary is already running answers `409 breakout_busy`.
 - "Purge All" in Breakout Logs also empties the history of that scope.
+- `log-reader-webhook.php` also lists and reads the breakout run logs
+  (`var/logs/breakout/`), so the `logFile` returned by the breakout webhook can
+  be read with it; `list` entries gain a `folder` field (`logs` or `breakout`).
 
 ### Upgrade
 
