@@ -61,17 +61,24 @@ if ($action === 'list') {
         respondError('file_not_found', 'Logs directory not found.', 404);
     }
     $files = [];
-    foreach (scandir($logsDir) as $entry) {
-        if (!isValidLogFilename($entry)) {
+    // Application logs (var/logs) and breakout run logs (var/logs/breakout).
+    foreach (['' => $logsDir, 'breakout' => $logsDir . '/breakout'] as $folder => $dir) {
+        if (!is_dir($dir)) {
             continue;
         }
-        $fullPath = $logsDir . '/' . $entry;
-        if (is_file($fullPath)) {
-            $files[] = [
-                'name'         => $entry,
-                'sizeBytes'    => filesize($fullPath),
-                'lastModified' => date('c', filemtime($fullPath)),
-            ];
+        foreach (scandir($dir) as $entry) {
+            if (!isValidLogFilename($entry)) {
+                continue;
+            }
+            $fullPath = $dir . '/' . $entry;
+            if (is_file($fullPath)) {
+                $files[] = [
+                    'name'         => $entry,
+                    'folder'       => $folder === '' ? 'logs' : 'breakout',
+                    'sizeBytes'    => filesize($fullPath),
+                    'lastModified' => date('c', filemtime($fullPath)),
+                ];
+            }
         }
     }
     usort($files, fn($a, $b) => strcmp($b['lastModified'], $a['lastModified']));
@@ -90,7 +97,9 @@ if ($lineCount < 1 || $lineCount > 5000) {
     respondError('invalid_body', 'Parameter "lines" must be between 1 and 5000.', 400);
 }
 
-$logPath = resolveLogPath($logsDir, $fileName);
+// Breakout run logs (logFile returned by breakout-webhook.php) live in
+// var/logs/breakout: look there when the name is not an application log.
+$logPath = resolveLogPath($logsDir, $fileName) ?? resolveLogPath($logsDir . '/breakout', $fileName);
 if ($logPath === null) {
     respondError('file_not_found', 'Log file not found: ' . $fileName, 404);
 }
