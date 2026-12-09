@@ -1,0 +1,59 @@
+---
+title: "CLI : csweb:breakout-run"
+description: "Référence de la commande csweb:breakout-run - Lancer le breakout d'un dictionnaire et l'enregistrer dans l'historique."
+---
+
+# csweb:breakout-run
+
+Disponible depuis **8.0.16 / 8.1.22**.
+
+```bash
+php bin/console csweb:breakout-run <DICTIONNAIRE> [--source=manual|api] [--json]
+```
+
+## Rôle
+
+Lance le breakout d'un dictionnaire (`csweb:process-cases-by-dict`), puis :
+
+- l'enregistre dans l'historique des passages (`cspro_breakout_runs`, onglet
+  **Breakout Logs**) avec sa source, son statut, le nombre de cas écrits, sa
+  durée et un résumé ou le message d'erreur ;
+- garde un fichier de log seulement si le passage a écrit des cas ou échoué ;
+- met à jour les compteurs de **Breakout Health**.
+
+C'est le chemin commun au bouton ▶ de Breakout Health et au webhook
+`breakout-webhook.php` ; le planificateur (`csweb:scheduler-run`) utilise le
+même mécanisme.
+
+## Options
+
+| Option | Effet |
+|---|---|
+| `--source=manual` | Passage lancé à la main (défaut) |
+| `--source=api` | Passage lancé par un système externe (webhook) |
+| `--json` | Affiche le résultat en JSON sur une ligne |
+
+## Codes de sortie
+
+| Code | Sens |
+|---|---|
+| `0` | Passage terminé (cas écrits ou rien à traiter) |
+| `2` | Nom de dictionnaire invalide |
+| `3` | Un breakout de ce dictionnaire est déjà en cours |
+| autre | Code de sortie du breakout en échec |
+
+## Exemple
+
+```bash
+docker compose exec csweb php bin/console csweb:breakout-run PRAPS2_ENTRETIEN
+# PRAPS2_ENTRETIEN: ok — 343 cases written to the breakout database. (8.2 s)
+```
+
+```bash
+docker compose exec csweb php bin/console csweb:breakout-run PRAPS2_ENTRETIEN --json
+# {"dictionary":"PRAPS2_ENTRETIEN","source":"manual","status":"idle","exit_code":0,
+#  "duration_ms":1120,"cases_processed":0,"summary":"Up to date, nothing to process.",
+#  "log_file":null,"repeat_count":5, …}
+```
+
+Statuts : `ok` (cas écrits), `idle` (rien à traiter), `failed`.

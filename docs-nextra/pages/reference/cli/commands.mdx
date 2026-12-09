@@ -41,6 +41,25 @@ docker compose exec csweb php bin/console csweb:scheduler-run --env=prod -vvv
 
 ---
 
+### csweb:breakout-run Lancer et enregistrer le breakout d'un dictionnaire (8.0.16 / 8.1.22).
+
+**Syntax :**
+```bash
+php bin/console csweb:breakout-run <DICTIONNAIRE> [--source=manual|api] [--json]
+```
+
+**Documentation :** [ breakout-run](/reference/cli/breakout-run)
+
+**Exemple :**
+```bash
+docker compose exec csweb php bin/console csweb:breakout-run PRAPS2_ENTRETIEN
+```
+
+> **Note :** Le passage apparaît dans l'onglet Breakout Logs ; un fichier de log
+> n'est gardé que s'il a écrit des cas ou échoué.
+
+---
+
 ### csweb:breakout-metrics Recalculer les compteurs de Breakout Health (8.0.11 / 8.1.17).
 
 **Syntax :**

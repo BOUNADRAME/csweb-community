@@ -20,9 +20,9 @@ La commande `csweb:scheduler-run` est le moteur d'exécution du Web Scheduler. E
 1. Acquiert un **verrou exclusif** (empêche les exécutions concurrentes)
 2. Interroge la table `cspro_breakout_scheduler` pour trouver les schedules où `enabled=1` et `next_run <= NOW()`
 3. Pour chaque schedule due, lance `csweb:process-cases-by-dict` avec le nom du dictionnaire
-4. Capture la sortie dans un fichier log `var/logs/breakout/{DICT_NAME}_{datetime}.log`
+4. Enregistre le passage dans l'historique (`cspro_breakout_runs`) et, s'il a écrit des cas ou échoué, sa sortie dans `var/logs/breakout/{DICT_NAME}_{datetime}.log` (depuis 8.0.16 / 8.1.22)
 5. Met à jour les colonnes `last_run`, `next_run`, `last_exit_code` et `last_log_file`
-6. Relache le verrou
+6. Relache le verrou, puis applique la rétention des logs (au plus une fois par heure)
 
 ## Options
 
@@ -85,7 +85,10 @@ Running breakout for dictionary: EVAL_DICT
 
 ## Fichiers logs générés
 
-Chaque exécution crée un fichier dans `var/logs/breakout/` :
+Depuis 8.0.16 / 8.1.22, un fichier n'est créé que pour un passage qui a écrit des
+cas ou qui a échoué ; tous les passages restent visibles dans l'historique
+(onglet **Breakout Logs**). Rétention : `BREAKOUT_LOG_RETENTION_DAYS` (30 jours
+par défaut, échecs 90 jours).
 
 ```
 var/logs/breakout/EVAL_DICT_2026-03-19_02-00-01.log

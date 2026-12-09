@@ -98,14 +98,39 @@ Lancement manuel, par exemple pour vérifier le temps de calcul :
 docker compose exec csweb php bin/console csweb:breakout-metrics -v
 ```
 
-### Onglet Breakout Logs
+### Onglet Breakout Logs : historique des passages
 
-La page **Settings > Data**, onglet **Breakout Logs** offre un monitoring complet :
+Depuis **8.0.16 / 8.1.22**, **Settings > Data**, onglet **Breakout Logs**, montre
+l'**historique des passages** de chaque dictionnaire, qu'ils soient planifiés,
+lancés à la main (bouton ▶) ou par webhook :
 
-- **Sidebar dictionnaires** : voir les logs par dictionnaire avec badge compteur, recherche instantanée
-- **Table paginée** : tri par dictionnaire, date, taille, type (manual/scheduled)
-- **Modal viewer** : visualisation du contenu (thème sombre VS Code, numéros de ligne, word wrap toggle, scroll to top/bottom)
-- **Actions** : télécharger ou supprimer chaque fichier log avec confirmation
+| Colonne | Contenu |
+|---|---|
+| Date | Fin du passage (au survol : début d'une série regroupée) |
+| Source | Scheduled, Manual ou Webhook |
+| Status | **OK** (cas écrits), **Up to date** (rien à traiter), **Failed** |
+| Result | Nombre de cas écrits, ou message d'erreur lisible ; `×N` = passages identiques regroupés |
+| Duration | Durée du passage |
+| Actions | Voir, télécharger, supprimer le fichier de log, s'il y en a un |
+
+Pour que l'onglet reste lisible et le disque propre :
+
+- **Un passage sans rien à traiter ne crée plus de fichier**, seulement sa ligne.
+  Les passages consécutifs « rien à traiter » sont regroupés : un dictionnaire
+  planifié toutes les 15 minutes donne une ligne « Up to date ×29 » au lieu de
+  29 fichiers.
+- **Les échecs identiques sont regroupés** de la même façon, en gardant le log du
+  dernier.
+- **Nettoyage automatique**, réglé par `BREAKOUT_LOG_RETENTION_DAYS` (30 par
+  défaut) : logs des passages réussis supprimés après 30 jours, ceux des échecs
+  après 90, lignes d'historique après 180. Le nettoyage tourne au plus une fois
+  par heure avec le planificateur. Au premier passage après la mise à jour, il
+  supprime aussi les anciens fichiers des passages qui n'avaient rien à traiter.
+- La case **Hide "nothing to process"** masque les lignes « Up to date ».
+
+Dans **Breakout Health**, sous « Last run », une rangée de points montre les
+derniers passages du dictionnaire (vert : cas écrits, gris : rien à traiter,
+rouge : échec). Le détail s'affiche au survol.
 
 ### Onglet Application Log
 
@@ -320,9 +345,13 @@ Connecter PostgreSQL à Grafana :
 
 ### Supprimer Vieux Logs
 
+Les logs de breakout sont nettoyés automatiquement depuis 8.0.16 / 8.1.22
+(`BREAKOUT_LOG_RETENTION_DAYS`, voir [Onglet Breakout Logs](#onglet-breakout-logs--historique-des-passages)).
+Pour les autres journaux :
+
 ```bash
-# Logs > 30 jours
-find /var/log/csweb -name "*.log" -mtime +30 -delete
+# Journaux applicatifs > 30 jours
+find /var/www/html/var/logs -maxdepth 1 -name "*.log" -mtime +30 -delete
 ```
 
 ### Vacuum PostgreSQL

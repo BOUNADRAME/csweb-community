@@ -68,14 +68,22 @@ L'appel attend la fin du passage (5 minutes au plus) et renvoie :
     "dictionary": "PRAPS2_ENTRETIEN",
     "exitCode": 0,
     "durationMs": 4210,
-    "logFile": "PRAPS2_ENTRETIEN_20261125_103000-api.log",
+    "status": "ok",
+    "casesProcessed": 12,
+    "summary": "12 cases written to the breakout database.",
+    "logFile": "PRAPS2_ENTRETIEN_api_2026-12-09_10-30-00.log",
     "output": "…"
   },
   "error": null
 }
 ```
 
-Un passage en échec répond `500 breakout_failed` avec le code de sortie.
+Depuis 8.0.16 / 8.1.22, `data` contient aussi `status` (`ok`, `idle` = rien à
+traiter, `failed`), `casesProcessed` (cas écrits par ce passage) et `summary`
+(résumé ou message d'erreur lisible), et le passage apparaît dans l'onglet
+**Breakout Logs**. Un passage en échec répond `500 breakout_failed`, avec le
+message d'erreur dans `error.message`. Si un breakout du même dictionnaire est
+déjà en cours : `409 breakout_busy`.
 
 ## 4. Suivre
 
@@ -92,7 +100,7 @@ Pour les journaux d'un passage :
 
 ```bash
 curl -H "Authorization: Bearer $WEBHOOK_TOKEN_LOGS" \
-  "https://csweb.example.org/log-reader-webhook.php?file=PRAPS2_ENTRETIEN_20261125_103000-api.log&lines=200"
+  "https://csweb.example.org/log-reader-webhook.php?file=PRAPS2_ENTRETIEN_api_2026-12-09_10-30-00.log&lines=200"
 ```
 
 ## 5. Tables produites

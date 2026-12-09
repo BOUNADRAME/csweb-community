@@ -108,7 +108,11 @@ curl -H "Authorization: Bearer $WEBHOOK_TOKEN_LOGS" \
 
 Restrictions :
 - Seuls les fichiers matchant `^[a-zA-Z0-9._-]+\.log$` sont exposés.
-- Le fichier doit physiquement résider dans `var/logs/` (pas de symlink échappant).
+- Le fichier doit physiquement résider dans `var/logs/` ou, pour les logs de
+  breakout, dans `var/logs/breakout/` (pas de symlink échappant). Depuis
+  8.0.16 / 8.1.22, `list` renvoie aussi les logs de breakout (champ
+  `folder` : `logs` ou `breakout`), et le `logFile` renvoyé par
+  `breakout-webhook.php` se lit directement avec `file=`.
 - `lines` borné à 5000.
 
 ### Configurer la cible breakout d'un dictionnaire
@@ -269,6 +273,7 @@ Tous les webhooks utilisent le même catalogue de codes (`error.code`) :
 | 400  | `invalid_action`        | Action inconnue                                    |
 | 400  | `invalid_path`          | Média : chemin avec `..`, absolu, ou extension non autorisée |
 | 403  | `forbidden_path`        | Média : chemin hors de `MEDIA_WEBHOOK_PREFIXES`    |
+| 409  | `breakout_busy`         | Un breakout de ce dictionnaire est déjà en cours (8.0.16 / 8.1.22) |
 | 403  | `delete_disabled`       | Média : suppression désactivée (`MEDIA_WEBHOOK_ALLOW_DELETE`) |
 | 404  | `not_found`             | Média : fichier ou dossier inexistant              |
 | 413  | `content_too_large`     | Média : lecture > `MEDIA_WEBHOOK_MAX_BYTES` (lire par morceaux) |
