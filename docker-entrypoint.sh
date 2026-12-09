@@ -116,6 +116,13 @@ fi
 
 # Start cron daemon for breakout scheduler
 if [ -f /etc/cron.d/csweb-scheduler ]; then
+    # Cron jobs do not see the container environment: pass the breakout log
+    # retention (days) to them explicitly.
+    sed -i '/^BREAKOUT_LOG_RETENTION_DAYS=/d' /etc/cron.d/csweb-scheduler
+    case "${BREAKOUT_LOG_RETENTION_DAYS:-}" in
+        ''|*[!0-9]*) ;;
+        *) sed -i "1i BREAKOUT_LOG_RETENTION_DAYS=${BREAKOUT_LOG_RETENTION_DAYS}" /etc/cron.d/csweb-scheduler ;;
+    esac
     echo "[CSWeb] Starting cron daemon for breakout scheduler..."
     cron
     echo "[CSWeb] Cron daemon started."

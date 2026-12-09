@@ -30,6 +30,7 @@ class DataSettingsController extends AbstractController implements TokenAuthenti
 
     private $dataSettings;
     private $breakoutScheduler;
+    private \AppBundle\Service\BreakoutRunHistory $runHistory;
 
     public function __construct(private HttpHelper $client, private PdoHelper $pdo, KernelInterface $kernel, private LoggerInterface $logger) {
         $this->kernel = $kernel;
@@ -39,6 +40,7 @@ class DataSettingsController extends AbstractController implements TokenAuthenti
     public function setContainer(?ContainerInterface $container): ?ContainerInterface {
         $this->dataSettings = new DataSettings($this->pdo, $this->logger);
         $this->breakoutScheduler = new BreakoutScheduler($this->pdo, $this->logger);
+        $this->runHistory = new \AppBundle\Service\BreakoutRunHistory($this->pdo, $this->logger);
         return parent::setContainer($container);
     }
 
@@ -424,13 +426,13 @@ class DataSettingsController extends AbstractController implements TokenAuthenti
                     escapeshellarg($this->kernel->getEnvironment())
                 );
             } else {
+                // Recorded in the run history like every other run.
                 $shellCmd = sprintf(
-                    '%s %s csweb:process-cases-by-dict %s --env=%s > %s 2>&1 &',
+                    '%s %s csweb:breakout-run %s --source=manual --env=%s > /dev/null 2>&1 &',
                     escapeshellarg($phpBinary),
                     escapeshellarg($consolePath),
                     escapeshellarg($dictName),
-                    escapeshellarg($this->kernel->getEnvironment()),
-                    escapeshellarg($logFilePath)
+                    escapeshellarg($this->kernel->getEnvironment())
                 );
             }
 
@@ -444,7 +446,7 @@ class DataSettingsController extends AbstractController implements TokenAuthenti
                 $this->breakoutScheduler->markRun($id, -1, $logFileName);
             }
 
-            $result = ['description' => "Breakout started for $dictName. Log: $logFileName", 'code' => 200];
+            $result = ['description' => "Breakout started for $dictName. Its result will appear in Breakout Logs.", 'code' => 200];
             return new Response(json_encode($result, JSON_THROW_ON_ERROR), Response::HTTP_OK);
         } catch (\Exception $e) {
             $this->logger->error('Failed to run breakout', ['context' => (string) $e]);
@@ -477,49 +479,89 @@ class DataSettingsController extends AbstractController implements TokenAuthenti
         $this->denyAccessUnlessGranted('ROLE_SETTINGS_ALL');
         try {
             $logDir = $this->kernel->getProjectDir() . '/var/logs/breakout';
-            $dictFilter = $request->query->get('dict', '');
+            $dictFilter = (string) $request->query->get('dict', '');
+            $includeIdle = $request->query->get('idle', '1') !== '0';
             $logs = [];
-            $dictionaries = [];
+            $known = [];
 
-            if (is_dir($logDir)) {
-                $files = glob($logDir . '/*.log');
-                foreach ($files as $filePath) {
-                    $filename = basename($filePath);
-                    // Parse: {DICT_NAME}_manual_{Y-m-d_H-i-s}.log or {DICT_NAME}_{Y-m-d_H-i-s}.log
-                    if (preg_match('/^(.+?)_(manual_)?(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.log$/', $filename, $m)) {
-                        $dictName = $m[1];
-                        $type = $m[2] ? 'manual' : 'scheduled';
-                        $dateStr = str_replace(['_', '-'], [' ', '-'], $m[3]);
-                        // Convert "2024-01-15 14-30-00" to "2024-01-15 14:30:00"
-                        $dateStr = preg_replace('/(\d{2})-(\d{2})-(\d{2})$/', '$1:$2:$3', $dateStr);
-                        $size = filesize($filePath);
-
-                        if (!in_array($dictName, $dictionaries)) {
-                            $dictionaries[] = $dictName;
-                        }
-
-                        if ($dictFilter === '' || $dictFilter === $dictName) {
-                            $logs[] = [
-                                'filename' => $filename,
-                                'dictName' => $dictName,
-                                'type' => $type,
-                                'date' => $dateStr,
-                                'size' => $size,
-                            ];
-                        }
-                    }
+            // Runs recorded in the history (8.0.16+): one row per run that
+            // matters, repeated idle runs or identical failures folded.
+            foreach ($this->runHistory->recent($dictFilter !== '' ? $dictFilter : null, 1000, $includeIdle) as $run) {
+                $size = null;
+                if ($run['log_file'] && is_file($logDir . '/' . basename($run['log_file']))) {
+                    $size = filesize($logDir . '/' . basename($run['log_file']));
+                    $known[$run['log_file']] = true;
+                } else {
+                    $run['log_file'] = null;
                 }
-                // Sort by date descending
-                usort($logs, function ($a, $b) {
-                    return strcmp($b['date'], $a['date']);
-                });
-                sort($dictionaries);
+                $logs[] = [
+                    'runId'    => $run['id'],
+                    'filename' => $run['log_file'],
+                    'dictName' => $run['dictionary_name'],
+                    'type'     => $run['source'],
+                    'status'   => $run['status'],
+                    'date'     => date('Y-m-d H:i:s', strtotime($run['ended_at'])),
+                    'firstDate' => date('Y-m-d H:i:s', strtotime($run['started_at'])),
+                    'repeat'   => $run['repeat_count'],
+                    'cases'    => $run['cases_processed'],
+                    'durationMs' => $run['duration_ms'],
+                    'exitCode' => $run['exit_code'],
+                    'summary'  => $run['summary'],
+                    'size'     => $size,
+                ];
             }
 
-            $result = ['logs' => $logs, 'dictionaries' => $dictionaries];
-            return new Response(json_encode($result, JSON_THROW_ON_ERROR), Response::HTTP_OK);
+            // Log files written before the history existed (kept until the
+            // retention removes them).
+            if (is_dir($logDir)) {
+                foreach (glob($logDir . '/*.log') ?: [] as $filePath) {
+                    $filename = basename($filePath);
+                    if (isset($known[$filename])) {
+                        continue;
+                    }
+                    if (!preg_match('/^(.+?)_(?:(manual|api)_)?(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.log$/', $filename, $m)) {
+                        continue;
+                    }
+                    if ($dictFilter !== '' && $dictFilter !== $m[1]) {
+                        continue;
+                    }
+                    $head = (string) @file_get_contents($filePath, false, null, 0, 600);
+                    $exit = preg_match('/^Exit code: (-?\d+)/m', $head, $em) ? (int) $em[1] : null;
+                    $dateStr = preg_replace('/^(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})$/', '$1 $2:$3:$4', $m[3]);
+                    $logs[] = [
+                        'runId'    => null,
+                        'filename' => $filename,
+                        'dictName' => $m[1],
+                        'type'     => $m[2] !== '' ? $m[2] : 'schedule',
+                        'status'   => $exit === null ? 'unknown' : ($exit === 0 ? 'ok' : 'failed'),
+                        'date'     => $dateStr,
+                        'firstDate' => $dateStr,
+                        'repeat'   => 1,
+                        'cases'    => null,
+                        'durationMs' => null,
+                        'exitCode' => $exit,
+                        'summary'  => 'Log written before the run history (8.0.16).',
+                        'size'     => filesize($filePath),
+                    ];
+                }
+            }
+
+            usort($logs, fn($a, $b) => strcmp($b['date'], $a['date']));
+
+            $dictionaries = [];
+            foreach ($this->pdo->fetchAll('SELECT dictionary_name FROM cspro_dictionaries ORDER BY dictionary_name') as $r) {
+                $dictionaries[] = $r['dictionary_name'];
+            }
+
+            $result = [
+                'logs' => $logs,
+                'dictionaries' => $dictionaries,
+                'retentionDays' => \AppBundle\Service\BreakoutRunHistory::retentionDays(),
+            ];
+            return new Response(json_encode($result, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE), Response::HTTP_OK);
         } catch (\Exception $e) {
-            $result = ['description' => 'Failed to list logs. ' . $e->getMessage(), 'code' => 500];
+            $this->logger->error('Failed to list breakout logs', ['context' => (string) $e]);
+            $result = ['description' => 'Failed to list logs.', 'code' => 500];
             return new Response(json_encode($result, JSON_THROW_ON_ERROR), Response::HTTP_INTERNAL_SERVER_ERROR);
         }
     }
@@ -540,6 +582,7 @@ class DataSettingsController extends AbstractController implements TokenAuthenti
             }
 
             unlink($filePath);
+            $this->runHistory->forgetLogFiles([$safe]);
             $result = ['description' => 'Log file "' . $safe . '" deleted.', 'code' => 200];
             return new Response(json_encode($result, JSON_THROW_ON_ERROR), Response::HTTP_OK);
         } catch (\Exception $e) {
@@ -558,11 +601,13 @@ class DataSettingsController extends AbstractController implements TokenAuthenti
             $deleted = 0;
             $failed = 0;
 
+            $gone = [];
             foreach ($files as $file) {
                 $safe = basename($file);
                 $filePath = $logDir . '/' . $safe;
                 if ($safe !== '' && file_exists($filePath)) {
                     if (unlink($filePath)) {
+                        $gone[] = $safe;
                         $deleted++;
                     } else {
                         $failed++;
@@ -572,6 +617,7 @@ class DataSettingsController extends AbstractController implements TokenAuthenti
                 }
             }
 
+            $this->runHistory->forgetLogFiles($gone);
             $result = [
                 'deleted' => $deleted,
                 'failed' => $failed,
@@ -600,7 +646,7 @@ class DataSettingsController extends AbstractController implements TokenAuthenti
                 foreach ($files as $filePath) {
                     $filename = basename($filePath);
                     if ($dictFilter !== '') {
-                        if (!preg_match('/^(.+?)_(manual_)?\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.log$/', $filename, $m)
+                        if (!preg_match('/^(.+?)_(?:(?:manual|api)_)?\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.log$/', $filename, $m)
                             || $m[1] !== $dictFilter) {
                             continue;
                         }
@@ -612,6 +658,9 @@ class DataSettingsController extends AbstractController implements TokenAuthenti
                     }
                 }
             }
+
+            // Purge also empties the run history of that scope.
+            $this->runHistory->clear($logDir, $dictFilter !== '' ? $dictFilter : null);
 
             $scope = $dictFilter === '' ? 'all dictionaries' : 'dictionary "' . $dictFilter . '"';
             $result = [

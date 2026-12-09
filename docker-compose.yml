@@ -116,6 +116,8 @@ services:
 
       # Webhooks: one token per webhook; an empty one falls back to the shared
       # BREAKOUT_WEBHOOK_TOKEN (except media, which needs its own).
+      # Breakout run history: days log files are kept (failures x3, history x6)
+      - BREAKOUT_LOG_RETENTION_DAYS=${BREAKOUT_LOG_RETENTION_DAYS:-30}
       - BREAKOUT_WEBHOOK_TOKEN=${BREAKOUT_WEBHOOK_TOKEN}
       - WEBHOOK_TOKEN_BREAKOUT=${WEBHOOK_TOKEN_BREAKOUT:-}
       - WEBHOOK_TOKEN_STATUS=${WEBHOOK_TOKEN_STATUS:-}

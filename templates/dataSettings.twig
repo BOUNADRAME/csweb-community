@@ -965,6 +965,8 @@
                                 <button type="button" class="btn btn-secondary btn-xs" id="refresh-logs-btn"><i class="fas fa-sync-alt"></i> Refresh</button>
                                 <button type="button" class="btn btn-danger btn-xs ml-2" id="delete-selected-logs-btn" disabled><i class="fas fa-trash-alt"></i> Delete Selected</button>
                                 <button type="button" class="btn btn-outline-danger btn-xs ml-2" id="purge-all-logs-btn"><i class="fas fa-dumpster-fire"></i> Purge All</button>
+                                <label class="ml-3 mb-0 small"><input type="checkbox" id="logs-hide-idle"> Hide "nothing to process"</label>
+                                <small class="text-muted ml-3" id="logs-retention-note"></small>
                             </div>
                             <div class="row no-gutters cspro-logs-container">
                                 <!-- Sidebar: Dictionaries -->
@@ -989,10 +991,11 @@
                                                     <tr>
                                                         <th><input type="checkbox" id="selectAllLogsCheckbox" title="Select all"></th>
                                                         <th>Dictionary</th>
-                                                        <th>Filename</th>
-                                                        <th>Type</th>
                                                         <th>Date</th>
-                                                        <th>Size</th>
+                                                        <th>Source</th>
+                                                        <th>Status</th>
+                                                        <th>Result</th>
+                                                        <th>Duration</th>
                                                         <th>Actions</th>
                                                     </tr>
                                                 </thead>
@@ -2498,6 +2501,19 @@
                     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
                 }
 
+                function sourceBadge(t) {
+                    if (t === "manual") return '<span class="badge badge-warning">Manual</span>';
+                    if (t === "api") return '<span class="badge badge-info">Webhook</span>';
+                    return '<span class="badge badge-primary">Scheduled</span>';
+                }
+
+                function statusBadge(st) {
+                    if (st === "failed") return '<span class="badge badge-danger">Failed</span>';
+                    if (st === "idle") return '<span class="badge badge-secondary">Up to date</span>';
+                    if (st === "ok") return '<span class="badge badge-success">OK</span>';
+                    return '<span class="badge badge-light">—</span>';
+                }
+
                 // --- Sidebar ---
 
                 function buildDictCounts() {
@@ -2541,38 +2557,50 @@
 
                     // Update panel header
                     $("#logs-panel-title").text(selectedDict === "" ? "All Dictionaries" : escapeHtml(selectedDict));
-                    $("#logs-panel-summary").text(filtered.length + " log file" + (filtered.length !== 1 ? "s" : ""));
+                    var failedCount = filtered.filter(function (l) { return l.status === "failed"; }).length;
+                    $("#logs-panel-summary").text(filtered.length + " run" + (filtered.length !== 1 ? "s" : "") +
+                        (failedCount ? " · " + failedCount + " failed" : ""));
 
                     var tbody = $("#breakout-logs-body");
                     tbody.empty();
                     var rows = "";
                     for (var i = 0; i < filtered.length; i++) {
                         var log = filtered[i];
-                        var badge = log.type === "manual"
-                            ? '<span class="badge badge-warning">Manual</span>'
-                            : '<span class="badge badge-primary">Scheduled</span>';
+                        var hasFile = !!log.filename;
+                        var when = cswebFormatDateTime(log.date);
+                        if (log.repeat > 1) {
+                            when = '<span title="First: ' + escapeHtml(cswebFormatDateTime(log.firstDate)) + '">' + when + '</span>';
+                        }
+                        var result = escapeHtml(log.summary || "");
+                        if (log.repeat > 1) {
+                            result += ' <span class="badge badge-light" title="Identical consecutive runs folded into one line since ' +
+                                escapeHtml(cswebFormatDateTime(log.firstDate)) + '">&times;' + log.repeat + '</span>';
+                        }
                         rows += '<tr>' +
-                            '<td><input type="checkbox" class="log-select" value="' + escapeHtml(log.filename) + '"></td>' +
+                            '<td>' + (hasFile ? '<input type="checkbox" class="log-select" value="' + escapeHtml(log.filename) + '">' : '') + '</td>' +
                             '<td>' + escapeHtml(log.dictName) + '</td>' +
-                            '<td><small>' + escapeHtml(log.filename) + '</small></td>' +
-                            '<td>' + badge + '</td>' +
-                            '<td data-order="' + escapeHtml(log.date) + '">' + cswebFormatDateTime(log.date) + '</td>' +
-                            '<td data-order="' + log.size + '">' + formatSize(log.size) + '</td>' +
+                            '<td data-order="' + escapeHtml(log.date) + '" class="text-nowrap">' + when + '</td>' +
+                            '<td>' + sourceBadge(log.type) + '</td>' +
+                            '<td data-order="' + escapeHtml(log.status) + '">' + statusBadge(log.status) + '</td>' +
+                            '<td class="' + (log.status === "failed" ? "text-danger" : "") + '" style="max-width:520px;white-space:normal"><small>' + result + '</small></td>' +
+                            '<td data-order="' + (log.durationMs || 0) + '" class="text-nowrap">' + (log.durationMs != null ? (log.durationMs / 1000).toFixed(1) + " s" : "—") + '</td>' +
                             '<td class="text-nowrap"><div class="row-actions">' +
-                                '<button type="button" class="btn btn-outline-primary view-log-btn" data-file="' + escapeHtml(log.filename) + '" data-dict="' + escapeHtml(log.dictName) + '" data-type="' + escapeHtml(log.type) + '" data-date="' + escapeHtml(log.date) + '" data-size="' + log.size + '" title="View log" aria-label="View log"><i class="fas fa-eye"></i></button>' +
-                                '<button type="button" class="btn btn-outline-secondary download-log-btn" data-file="' + escapeHtml(log.filename) + '" title="Download" aria-label="Download"><i class="fas fa-download"></i></button>' +
-                                '<button type="button" class="btn btn-outline-danger delete-log-btn" data-file="' + escapeHtml(log.filename) + '" title="Delete" aria-label="Delete"><i class="fas fa-trash-alt"></i></button>' +
+                            (hasFile
+                                ? '<button type="button" class="btn btn-outline-primary view-log-btn" data-file="' + escapeHtml(log.filename) + '" data-dict="' + escapeHtml(log.dictName) + '" data-type="' + escapeHtml(log.type) + '" data-date="' + escapeHtml(log.date) + '" data-size="' + (log.size || 0) + '" title="View log" aria-label="View log"><i class="fas fa-eye"></i></button>' +
+                                  '<button type="button" class="btn btn-outline-secondary download-log-btn" data-file="' + escapeHtml(log.filename) + '" title="Download" aria-label="Download"><i class="fas fa-download"></i></button>' +
+                                  '<button type="button" class="btn btn-outline-danger delete-log-btn" data-file="' + escapeHtml(log.filename) + '" title="Delete" aria-label="Delete"><i class="fas fa-trash-alt"></i></button>'
+                                : '<small class="text-muted" title="No log file is kept for runs with nothing to process">no log</small>') +
                             '</div></td>' +
                             '</tr>';
                     }
                     tbody.html(rows);
 
                     logsTable = $("#breakout-logs-table").DataTable({
-                        order: [[4, "desc"]],
-                        pageLength: 15,
+                        order: [[2, "desc"]],
+                        pageLength: 25,
                         lengthMenu: [15, 25, 50, 100],
-                        columnDefs: [{ orderable: false, targets: [0, 6] }],
-                        language: { emptyTable: "No breakout log files found." }
+                        columnDefs: [{ orderable: false, targets: [0, 7] }],
+                        language: { emptyTable: "No breakout run recorded yet." }
                     });
 
                     // Reset selection state after table rebuild
@@ -2585,10 +2613,13 @@
                 function loadAllLogs() {
                     $.ajax({
                         type: "GET",
-                        url: "{{ path('breakoutLogsList') }}",
+                        url: "{{ path('breakoutLogsList') }}" + ($("#logs-hide-idle").is(":checked") ? "?idle=0" : ""),
                         dataType: "json",
                         success: function (data) {
                             allLogs = data.logs || [];
+                            if (data.retentionDays) {
+                                $("#logs-retention-note").text("Log files kept " + data.retentionDays + " days (failures " + (3 * data.retentionDays) + " days); no file for runs with nothing to process.");
+                            }
                             allDictionaries = data.dictionaries || [];
                             renderDictList();
                             renderLogsTable();
@@ -2605,6 +2636,8 @@
 
                 // Initial load
                 loadAllLogs();
+
+                $("#logs-hide-idle").on("change", function () { loadAllLogs(); });
 
                 // Refresh
                 $("#refresh-logs-btn").on("click", function () {
@@ -2658,10 +2691,13 @@
                     $("#view-log-filename").text(filename);
                     $("#view-log-dict").text(dict);
                     var $typeBadge = $("#view-log-type");
+                    $typeBadge.removeClass("badge-primary badge-warning badge-info");
                     if (type === "manual") {
-                        $typeBadge.text("Manual").removeClass("badge-primary").addClass("badge-warning");
+                        $typeBadge.text("Manual").addClass("badge-warning");
+                    } else if (type === "api") {
+                        $typeBadge.text("Webhook").addClass("badge-info");
                     } else {
-                        $typeBadge.text("Scheduled").removeClass("badge-warning").addClass("badge-primary");
+                        $typeBadge.text("Scheduled").addClass("badge-primary");
                     }
                     $("#view-log-date").text(cswebFormatDateTime(date));
                     $("#view-log-size").text(formatSize(size));

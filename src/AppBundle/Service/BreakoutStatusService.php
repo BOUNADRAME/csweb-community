@@ -127,6 +127,16 @@ class BreakoutStatusService {
     }
 
     /**
+     * Stored number of cases already written to the breakout database for a
+     * dictionary, or null when unknown (not configured, target down).
+     */
+    public function storedProcessedCases(string $dictionary): ?int {
+        $snap = $this->snapshot();
+        $m = $snap[strtoupper($dictionary)] ?? null;
+        return $m !== null && $m['processed_cases'] !== null ? (int) $m['processed_cases'] : null;
+    }
+
+    /**
      * Age of the stored counters, for the "counts updated X ago" hint.
      *
      * @return array{available:bool, dictionaries:int, oldest:?string, newest:?string, age_seconds:?int, stale:bool}
@@ -250,12 +260,49 @@ class BreakoutStatusService {
         $this->retryDownTargets = $this->retryDownTargets || $bypassCache;
         if ($this->cache && !$bypassCache) {
             $key = 'breakout_dash_list_' . md5(json_encode([$filters, $page, $limit]));
-            return $this->cache->get($key, function (ItemInterface $item) use ($filters, $page, $limit) {
+            return $this->attachRecentRuns($this->cache->get($key, function (ItemInterface $item) use ($filters, $page, $limit) {
                 $item->expiresAfter(self::TTL_DICTIONARIES);
                 return $this->computeStatusList($filters, $page, $limit);
-            });
+            }));
         }
-        return $this->computeStatusList($filters, $page, $limit);
+        return $this->attachRecentRuns($this->computeStatusList($filters, $page, $limit));
+    }
+
+    /**
+     * Last runs of each listed dictionary (newest first), from the run
+     * history: the dashboard shows them as a strip so a one-off failure is
+     * told apart from a dictionary failing on every run. Not cached.
+     *
+     * @param array<string,mixed> $list
+     * @return array<string,mixed>
+     */
+    private function attachRecentRuns(array $list): array {
+        if (empty($list['data'])) {
+            return $list;
+        }
+        $names = array_column($list['data'], 'dictionary');
+        try {
+            $runs = (new BreakoutRunHistory($this->pdo, $this->logger))->lastRunsByDictionary($names, 6);
+        } catch (\Throwable $e) {
+            return $list;
+        }
+        foreach ($list['data'] as &$entry) {
+            $r = $runs[$entry['dictionary']] ?? [];
+            $entry['recent_runs'] = array_map(fn($x) => [
+                'status'  => $x['status'],
+                'at'      => $x['ended_at'],
+                'repeat'  => $x['repeat_count'],
+                'cases'   => $x['cases_processed'],
+                'summary' => $x['summary'],
+            ], $r);
+            // A failure seen by the history but not in the target's job table
+            // (e.g. the run stopped before writing any job) still gets its message.
+            if ($r && $r[0]['status'] === BreakoutRunHistory::STATUS_FAILED && empty($entry['last_error'])) {
+                $entry['last_error'] = $r[0]['summary'];
+            }
+        }
+        unset($entry);
+        return $list;
     }
 
     /**

@@ -1,6 +1,11 @@
 {% extends "base.twig" %}
 {% block resources %}
     <style>
+        .runs-strip { display: block; margin-top: 3px; line-height: 1; white-space: nowrap; }
+        .runs-strip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 3px; }
+        .runs-strip .r-ok { background: #1cc88a; }
+        .runs-strip .r-idle { background: #b7b9cc; }
+        .runs-strip .r-failed { background: #e74a3b; }
         .kpi-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 1rem; }
         .kpi-card {
             flex: 1 1 0; min-width: 160px;
@@ -275,6 +280,21 @@
                 el.title = fmtExact(n);
             }
 
+            // Last runs, newest on the left: green = cases written, grey = nothing
+            // to process, red = failed. Repeated identical runs count once.
+            function runsStrip(runs) {
+                if (!runs || !runs.length) return "";
+                var html = '<span class="runs-strip">';
+                for (var i = 0; i < runs.length; i++) {
+                    var r = runs[i];
+                    var cls = r.status === "failed" ? "r-failed" : (r.status === "idle" ? "r-idle" : "r-ok");
+                    var tip = (r.at ? new Date(r.at).toLocaleString() + " — " : "") + (r.summary || r.status) +
+                        (r.repeat > 1 ? " (×" + r.repeat + ")" : "");
+                    html += '<i class="' + cls + '" title="' + tip.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;") + '"></i>';
+                }
+                return html + '</span>';
+            }
+
             function fmtRelative(iso) {
                 if (!iso) return '<span class="text-muted">—</span>';
                 var d = new Date(iso.replace(" ", "T"));
@@ -517,7 +537,7 @@
                             +  '<td class="col-num text-right">' + processedHtml + '</td>'
                             +  '<td class="col-pct">' + compHtml + '</td>'
                             +  '<td>' + pending + '</td>'
-                            +  '<td>' + fmtRelative(d.last_run) + '</td>'
+                            +  '<td>' + fmtRelative(d.last_run) + runsStrip(d.recent_runs) + '</td>'
                             +  '<td>' + nextRunHtml(d) + '</td>'
                             +  '<td>' + exitTxt + '</td>'
                             +  '<td class="col-actions text-center">'

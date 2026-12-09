@@ -23,6 +23,53 @@ _Nothing yet._
 
 ---
 
+## [8.0.16] - 2026-12-09 (branch `8.0.x`)
+
+Breakout history instead of one log file per run.
+
+### Added
+
+- **Run history** (`cspro_breakout_runs`, created automatically): every
+  breakout — scheduled, manual (Run button) or webhook — is recorded with its
+  source, status (OK, up to date, failed), cases written, duration and a
+  one-line summary or error. Consecutive runs with nothing to process, or
+  failing with the same error, are folded into one line with a counter
+  ("Up to date ×29"), so a dictionary checked every 15 minutes adds a handful
+  of lines a day instead of ~100 files.
+- **Breakout Logs tab** shows this history: source, status, cases written,
+  duration and error message per run, filter by dictionary, option to hide the
+  "nothing to process" lines. Log files written before this version stay
+  listed until the retention removes them.
+- **Breakout Health** shows the last runs of each dictionary as a strip of
+  dots under "Last run" (green: cases written, grey: nothing to process,
+  red: failed), so a one-off failure is told apart from a failure on every
+  run.
+- `csweb:breakout-run <DICT> [--source=manual|api] [--json]`: run and record
+  the breakout of one dictionary (used by the Run button and the webhook).
+
+### Changed
+
+- **A log file is kept only when it is useful**: for runs that wrote cases or
+  failed. Runs with nothing to process leave only their history line; of a
+  repeated failure only the latest log is kept.
+- **Automatic retention** (`BREAKOUT_LOG_RETENTION_DAYS`, default 30): log
+  files of successful runs are deleted after that many days, those of failed
+  runs after three times as many, history lines after six times as many. Old
+  log files of runs that had nothing to process are deleted at the first
+  clean-up. Runs at most once an hour, from the scheduler.
+- `breakout-webhook.php` goes through the same path: its runs appear in
+  Breakout Logs (they were written to `var/logs/` and listed nowhere), and its
+  response adds `status`, `casesProcessed` and `summary`. A second call while
+  the dictionary is already running answers `409 breakout_busy`.
+- "Purge All" in Breakout Logs also empties the history of that scope.
+
+### Upgrade
+
+`git checkout v8.0.16 && docker compose up -d --build`. Optional:
+`BREAKOUT_LOG_RETENTION_DAYS` in `.env` (default 30).
+
+---
+
 ## [8.0.15] - 2026-11-25 (branch `8.0.x`)
 
 ### Fixed
