@@ -238,6 +238,32 @@ Les applications qui lisent ces tables (BI, plateforme) doivent être
 prévenues : après une modification du dictionnaire, les colonnes peuvent
 changer.
 
+### BRK-006: Incorrect string value (emoji)
+
+**Message** (Breakout Health, dictionnaire en échec) :
+
+```
+serializeQuestionnaireRecords: … SQLSTATE[HY000]: General error: 1366 Incorrect
+string value: '\xF0\x9F\x8C\xB2' for column 'cl9_desc' at row 275
+```
+
+**Cause** : un cas contient un emoji ou un autre caractère codé sur 4 octets
+(ici 🌲), et la table de breakout MySQL est en `utf8`, qui n'en accepte que 3
+sous MySQL. Tout le breakout du dictionnaire s'arrête sur ce cas.
+
+**Solution** : mettre à jour en 8.0.15 / 8.1.21 (correctif du 9 décembre 2026),
+puis relancer le breakout du dictionnaire depuis **Breakout Health**. Le premier
+passage convertit les tables existantes de ce dictionnaire en `utf8mb4` (une
+seule fois) ; les nouvelles tables sont créées directement en `utf8mb4`.
+
+Pour vérifier la conversion dans la base cible :
+
+```sql
+SELECT TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = 'fraps2' AND TABLE_NAME LIKE 'praps2\_entretien\_%';
+-- attendu : utf8mb4_unicode_ci
+```
+
 ## Erreurs OAuth2
 
 ### AUTH-001: Invalid Credentials
