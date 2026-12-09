@@ -9,10 +9,9 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\HttpKernel\KernelInterface;
-use Symfony\Component\Process\PhpExecutableFinder;
-use Symfony\Component\Process\Process;
 use App\Service\PdoHelper;
 use App\CSPro\Data\BreakoutScheduler;
+use App\Service\BreakoutRunner;
 use App\Service\BreakoutStatusService;
 use Psr\Log\LoggerInterface;
 
@@ -21,7 +20,7 @@ class SchedulerRunCommand extends Command {
     protected static $defaultName = 'csweb:scheduler-run';
     use LockableTrait;
 
-    public function __construct(private PdoHelper $pdo, private KernelInterface $kernel, private LoggerInterface $logger, private BreakoutStatusService $breakoutStatus) {
+    public function __construct(private PdoHelper $pdo, private KernelInterface $kernel, private LoggerInterface $logger, private BreakoutStatusService $breakoutStatus, private BreakoutRunner $runner) {
         parent::__construct();
     }
 
@@ -62,65 +61,29 @@ class SchedulerRunCommand extends Command {
         if (empty($dueSchedules)) {
             $io->text('No schedules due.');
             $this->release();
+            $this->runner->purgeLogs();
             $this->refreshStaleCounters($onlyId);
             return Command::SUCCESS;
         }
 
-        $phpBinary = (new PhpExecutableFinder())->find();
-        $consolePath = realpath($this->kernel->getProjectDir() . '/bin/console');
-        $logDir = $this->kernel->getProjectDir() . '/var/logs/breakout';
-
-        if (!is_dir($logDir)) {
-            mkdir($logDir, 0755, true);
-        }
+        // A schedule run on demand (dashboard Run button) counts as manual.
+        $source = $onlyId !== null ? 'manual' : 'schedule';
 
         foreach ($dueSchedules as $schedule) {
             $dictName = $schedule['name'];
-            $timestamp = date('Y-m-d_H-i-s');
-            $logFileName = $forcedLog !== null ? (string) $forcedLog : $dictName . '_' . $timestamp . '.log';
-            $logFilePath = $logDir . '/' . $logFileName;
-
             $io->text("Running breakout for dictionary: $dictName");
             $this->logger->info("Scheduler: running breakout for $dictName");
 
-            $cmd = [
-                $phpBinary,
-                $consolePath,
-                'csweb:process-cases-by-dict',
-                $dictName,
-                '--env=' . $this->kernel->getEnvironment(),
-            ];
+            // Runs, records the run in the history, keeps a log file only when
+            // useful, refreshes the Breakout Health counters.
+            $r = $this->runner->run($dictName, $source, $forcedLog !== null ? (string) $forcedLog : null);
 
-            $process = new Process($cmd);
-            $process->setTimeout(3600);
-            $process->run();
+            $scheduler->markRun((int) $schedule['id'], $r['exit_code'], (string) ($r['log_file'] ?? ''));
 
-            $logContent = "Command: " . implode(' ', $cmd) . "\n"
-                . "Started: $timestamp\n"
-                . "Exit code: " . $process->getExitCode() . "\n\n"
-                . "--- STDOUT ---\n" . $process->getOutput() . "\n"
-                . "--- STDERR ---\n" . $process->getErrorOutput() . "\n";
-
-            file_put_contents($logFilePath, $logContent);
-
-            $scheduler->markRun(
-                (int) $schedule['id'],
-                $process->getExitCode(),
-                $logFileName
-            );
-
-            // Breakout Health shows the new counts right away instead of
-            // waiting for the next background refresh.
-            try {
-                $this->breakoutStatus->refreshMetrics([$dictName]);
-            } catch (\Throwable $e) {
-                $this->logger->warning("Scheduler: counters not refreshed for $dictName: " . $e->getMessage());
-            }
-
-            if ($process->getExitCode() === 0) {
-                $io->success("Breakout completed for $dictName");
+            if ($r['status'] === 'failed') {
+                $io->error("Breakout failed for $dictName (exit code: {$r['exit_code']}): {$r['summary']}");
             } else {
-                $io->error("Breakout failed for $dictName (exit code: " . $process->getExitCode() . ")");
+                $io->success("Breakout completed for $dictName: {$r['summary']}");
             }
         }
 

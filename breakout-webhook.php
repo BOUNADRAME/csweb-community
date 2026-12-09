@@ -2,8 +2,13 @@
 /**
  * CSPro Breakout Webhook
  *
- * Executes `php bin/console csweb:process-cases-by-dict <DICT>` on the CSWeb server.
+ * Runs the breakout of a dictionary (`csweb:breakout-run <DICT> --source=api`)
+ * and records it in the breakout history (Settings → Breakout Logs).
  * Secured by Bearer token authentication.
+ *
+ * Response data: dictionary, exitCode, status (ok | idle | failed),
+ * casesProcessed, summary, output, stderr, durationMs, logFile.
+ * 409 breakout_busy when a breakout of the dictionary is already running.
  *
  * Environment:
  *   - WEBHOOK_TOKEN_BREAKOUT: token of this webhook (recommended), or the shared
@@ -42,13 +47,14 @@ if (!preg_match('/^[A-Z0-9_]+$/', $dictionary)) {
 }
 
 // ---- Execute breakout command ----
+// csweb:breakout-run runs csweb:process-cases-by-dict and records the run in
+// the breakout history (Breakout Logs), with a log file when it is useful.
+$startTime = microtime(true);
 $command = sprintf(
-    'php %s/bin/console csweb:process-cases-by-dict %s',
+    'php %s/bin/console csweb:breakout-run %s --source=api --json',
     escapeshellarg($cswebRoot),
     escapeshellarg($dictionary)
 );
-
-$startTime = microtime(true);
 
 $descriptors = [
     0 => ['pipe', 'r'],
@@ -71,30 +77,16 @@ fclose($pipes[2]);
 $exitCode = proc_close($process);
 $durationMs = (int) ((microtime(true) - $startTime) * 1000);
 
-$combinedOutput = trim($stdout);
-$combinedStderr = trim($stderr);
+// The command prints one JSON line with the result (last line of stdout).
+$lines = preg_split('/\R/', trim($stdout));
+$run = json_decode((string) end($lines), true);
 
-// ---- Persist execution log ----
-$logFile    = null;
-$logDir     = $cswebRoot . '/var/logs';
-
-if (is_dir($logDir) && is_writable($logDir)) {
-    $logFile = $logDir . '/' . $dictionary . '_' . date('Ymd_His') . '-api.log';
-    $logContent = sprintf(
-        "[%s] BREAKOUT dictionary=%s exitCode=%d duration=%dms\n--- OUTPUT ---\n%s\n",
-        date('Y-m-d H:i:s'),
-        $dictionary,
-        $exitCode,
-        $durationMs,
-        $combinedOutput . ($combinedStderr ? "\n--- STDERR ---\n" . $combinedStderr : '')
-    );
-    if (file_put_contents($logFile, $logContent) === false) {
-        // Log server-side, never leak the underlying message to the caller.
-        error_log('[breakout-webhook] log write failed for ' . $logFile);
-        $logFile = null;
-    }
-} else {
-    error_log('[breakout-webhook] log dir missing or unwritable: ' . $logDir);
+if (is_array($run) && !empty($run['busy'])) {
+    respondError('breakout_busy', 'A breakout of this dictionary is already running.', 409);
+}
+if (!is_array($run) || !isset($run['exit_code'])) {
+    error_log('[breakout-webhook] unexpected output from csweb:breakout-run: ' . substr($stdout . $stderr, 0, 2000));
+    respondError('process_failed', 'Breakout could not be run.', 500);
 }
 
 // ---- Truncate output unless VERBOSE mode is on ----
@@ -107,21 +99,23 @@ $truncate = function (string $s) use ($verbose, $maxSnippet): string {
     return substr($s, -$maxSnippet) . "\n[... truncated, see logFile for full content]";
 };
 
-$success = ($exitCode === 0);
 $payload = [
-    'dictionary' => $dictionary,
-    'exitCode'   => $exitCode,
-    'output'     => $truncate($combinedOutput),
-    'stderr'     => $truncate($combinedStderr),
-    'durationMs' => $durationMs,
-    'logFile'    => $logFile ? basename($logFile) : null,
+    'dictionary'     => $dictionary,
+    'exitCode'       => (int) $run['exit_code'],
+    'status'         => $run['status'],
+    'casesProcessed' => $run['cases_processed'],
+    'summary'        => $run['summary'],
+    'output'         => $truncate(trim((string) $run['stdout'])),
+    'stderr'         => $truncate(trim((string) $run['stderr'])),
+    'durationMs'     => (int) $run['duration_ms'],
+    'logFile'        => $run['log_file'],
 ];
 
-if ($success) {
+if ($run['status'] !== 'failed') {
     respondSuccess($payload);
 }
 
 respondJson(500, false, $payload, [
     'code'    => 'breakout_failed',
-    'message' => 'Breakout exited with non-zero code (' . $exitCode . ').',
+    'message' => $run['summary'] ?: 'Breakout exited with non-zero code (' . $run['exit_code'] . ').',
 ]);
