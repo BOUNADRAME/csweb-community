@@ -264,6 +264,31 @@ WHERE TABLE_SCHEMA = 'fraps2' AND TABLE_NAME LIKE 'praps2\_entretien\_%';
 -- attendu : utf8mb4_unicode_ci
 ```
 
+### BRK-007: Unknown database type _numeric requested
+
+**Message** (ajout d'une configuration de breakout, base cible PostgreSQL) :
+
+```
+Failed to add configuration for PRAPS2_ENTRETIEN. … but listing its tables failed:
+Unknown database type _numeric requested, Doctrine\DBAL\Platforms\PostgreSQL120Platform
+may not support it.
+```
+
+**Cause** : la base cible est partagée avec une autre application (par exemple une
+plateforme qui lit les données du breakout), dont une table utilise un type que
+Doctrine ne connaît pas : tableau (`numeric[]`, `text[]`), PostGIS, type `enum`…
+Jusqu'à 8.0.16 / 8.1.22, CSWeb lisait toutes les colonnes de toutes les tables de la
+base pour retrouver celles du dictionnaire.
+
+**Solution** : mettre à jour en 8.0.17 / 8.1.23, puis enregistrer de nouveau la
+configuration (ou relancer le breakout) des dictionnaires en échec. CSWeb ne lit
+plus que les noms des tables.
+
+**Bonne pratique** : CSWeb supprime puis recrée les tables qui commencent par le nom du
+dictionnaire (`praps2_entretien_…`) quand le dictionnaire change. Dans une base partagée,
+aucune table de l'autre application ne doit commencer par ce préfixe. Le plus sûr est
+une base dédiée au breakout, que l'autre application lit.
+
 ## Erreurs OAuth2
 
 ### AUTH-001: Invalid Credentials
