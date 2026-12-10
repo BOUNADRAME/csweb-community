@@ -225,7 +225,12 @@ class DictionarySchemaHelper {
         $failedTable = null;
         $isMySql = false;
         try {
-            $tables = $this->conn->getSchemaManager()->listTables();
+            // Table NAMES only: listTables() also reads every column of every
+            // table in the target database, and fails ("Unknown database type
+            // _numeric requested") as soon as another application sharing that
+            // database uses a type Doctrine does not map (PostgreSQL arrays,
+            // PostGIS, enums...). Only this dictionary's tables are dropped.
+            $tables = $this->conn->getSchemaManager()->listTableNames();
             if (count($tables) > 0) {
                 // The DROP used to be hardcoded in PostgreSQL syntax
                 // (DROP TABLE "x" CASCADE), so rebuilding the tables after a
@@ -244,7 +249,7 @@ class DictionarySchemaHelper {
                 $dictionaryLabel = str_replace(" ", "_", str_replace("_DICT", "", $this->dictionary->getName()));
                 $prefix = strtolower($dictionaryLabel) . "_";
                 foreach ($tables as $table) {
-                    $name = $table->getName();
+                    $name = self::unquoteIdentifier(is_string($table) ? $table : $table->getName());
                     if (substr(strtolower($name), 0, strlen($prefix)) !== $prefix) {
                         continue;
                     }
@@ -271,7 +276,7 @@ class DictionarySchemaHelper {
             $strMsg = "Failed deleting tables from database: " . $this->connectionParams['dbname'] . " while processsing Dictionary: " . $this->dictionaryName;
             $this->logger->error($strMsg, array("context" => (string) $e));
             throw new \RuntimeException(sprintf(
-                'Dictionary %s changed since its last breakout, so its tables in database "%s" must be recreated, but %s failed: %s',
+                'The breakout tables of dictionary %s in database "%s" must be (re)created (first configuration, or the dictionary changed since its last breakout), but %s failed: %s',
                 $this->dictionaryName,
                 $this->connectionParams['dbname'] ?? '?',
                 $failedTable !== null ? 'dropping table "' . $failedTable . '"' : 'listing its tables',
@@ -318,6 +323,26 @@ class DictionarySchemaHelper {
                 ), 0, $e);
             }
         }
+    }
+
+    /**
+     * Doctrine returns names that need quoting already quoted on PostgreSQL
+     * ("praps2_entretien_level-1"); bring them back to the bare name so the
+     * prefix test and quoteIdentifier() work on every platform.
+     */
+    private static function unquoteIdentifier(string $name): string {
+        $n = strlen($name);
+        if ($n >= 2) {
+            $f = $name[0];
+            $l = $name[$n - 1];
+            if (($f === '"' && $l === '"') || ($f === '`' && $l === '`')) {
+                return str_replace($f . $f, $f, substr($name, 1, -1));
+            }
+            if ($f === '[' && $l === ']') {
+                return str_replace(']]', ']', substr($name, 1, -1));
+            }
+        }
+        return $name;
     }
 
     /** First line of the database error, without the driver prefixes. */
