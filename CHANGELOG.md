@@ -29,6 +29,36 @@ _Nothing yet._
 
 ---
 
+## [8.1.24] - 2026-12-10 (branch `8.1.x`)
+
+### Fixed
+
+- **Sync Report often showed "undefined" instead of the report.** Two causes:
+  - The list of dictionaries connected to every breakout database on each page
+    load, with no timeout: one slow or unreachable database made the request time
+    out. It now reads the counters precomputed by `csweb:breakout-metrics`, as
+    Breakout Health does, and counts live only a dictionary without stored
+    counters, with a 3-second connection timeout.
+  - A failed request showed `undefined`: the page now shows the reason (API
+    unreachable, timeout, HTTP status) with a **Retry** button.
+- Data Settings: a missing source table, or a breakout database that does not
+  answer, no longer breaks the whole list; connections time out after 5 seconds;
+  a dictionary no longer reuses the connection of the previous one.
+- Sync Report: dictionaries whose breakout database is not MySQL / MariaDB get a
+  clear message (the report needs MySQL) instead of an error on the table.
+- Internal API calls: connection timeout of 10 seconds; a network error returns a
+  readable JSON error instead of a body the pages could not decode.
+
+### Added
+
+- **Docker image published on GitHub Container Registry** for every release tag:
+  `ghcr.io/bounadrame/csweb-community:8.1.24` (fixed, for production),
+  `:8.1` (newest release of the line) and `:latest` (newest release of the
+  newest line). `docker-compose.ghcr.yml` runs it instead of building on the
+  server; `CSWEB_IMAGE_TAG` in `.env` picks the version. Git tags never move.
+
+---
+
 ## [8.1.23] - 2026-12-10 (branch `8.1.x`)
 
 ### Fixed

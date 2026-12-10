@@ -1,0 +1,89 @@
+name: Publish Docker image
+
+# Publishes the CSWeb Community image to the GitHub Container Registry when a
+# release tag (vX.Y.Z) is pushed.
+#
+# Tags written, for v8.0.18 for example:
+#   ghcr.io/<owner>/csweb-community:8.0.18   fixed: use it in production
+#   ghcr.io/<owner>/csweb-community:8.0      newest release of the 8.0 line
+#   ghcr.io/<owner>/csweb-community:latest   newest release of the newest line
+# A moving tag (8.0, latest) is only updated when the pushed release is the
+# newest of its scope, so re-tagging an old patch never moves it backwards.
+# Git tags themselves never move.
+
+on:
+  push:
+    tags: [ 'v8.*' ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to (re)publish, e.g. v8.0.18'
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-image-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and push
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Release tag
+        id: rel
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          if ! [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::'$tag' is not a release tag (vX.Y.Z)"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "line=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.rel.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Image tags
+        id: tags
+        run: |
+          image="ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/csweb-community"
+          tag="${{ steps.rel.outputs.tag }}"
+          line="${{ steps.rel.outputs.line }}"
+          git fetch --tags --force --quiet origin
+          newest_in_line=$(git tag -l "v${line}.*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+          newest_overall=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+          tags="${image}:${{ steps.rel.outputs.version }}"
+          [ "$tag" = "$newest_in_line" ] && tags="${tags},${image}:${line}"
+          [ "$tag" = "$newest_overall" ] && tags="${tags},${image}:latest"
+          echo "list=$tags" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Publishing: $tags" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          pull: true
+          tags: ${{ steps.tags.outputs.list }}
+          labels: |
+            org.opencontainers.image.title=CSWeb Community
+            org.opencontainers.image.version=${{ steps.rel.outputs.version }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.tags.outputs.sha }}
+          cache-from: type=gha,scope=csweb-${{ steps.rel.outputs.line }}
+          cache-to: type=gha,mode=max,scope=csweb-${{ steps.rel.outputs.line }}

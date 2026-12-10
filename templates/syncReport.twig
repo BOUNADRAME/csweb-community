@@ -249,7 +249,7 @@
                             // Done getAreaNamesColumnCount
                             if (response.type === "error") {
                                 // Only invalid responses will have a type
-                                ui.showAlert(response.message, "alert alert-danger");
+                                ui.showAlert(response.message, "alert alert-danger", response.status >= 500);
                                 //if (response.status === 401) {
                                 //    window.location.href = "{{ path('logout') }}";
                                 //}
@@ -268,7 +268,7 @@
                                 // TODO: Hack to catch expired token
                                 window.location.href = "{{ path('logout') }}";
                             } else {
-                                ui.showAlert(response.message, "alert alert-danger");
+                                ui.showAlert(ui.errorText(response), "alert alert-danger", true);
                             }
                         });
                     },
@@ -283,7 +283,7 @@
                             // Done getDictionaries
                             if (response.type === "error") {
                                 // Only invalid responses will have a type
-                                ui.showAlert(response.message, "alert alert-danger");
+                                ui.showAlert(response.message, "alert alert-danger", response.status >= 500);
                                 //if (response.status === 401) {
                                 //    window.location.href = "{{ path('logout') }}";
                                 //}
@@ -307,7 +307,7 @@
                                 // TODO: Hack to catch expired token
                                 window.location.href = "{{ path('logout') }}";
                             } else {
-                                ui.showAlert(response.message, "alert alert-danger");
+                                ui.showAlert(ui.errorText(response), "alert alert-danger", true);
                             }
                         });
                     },
@@ -327,7 +327,7 @@
                             // Done getDictionaryIds
                             if (response.type === "error") {
                                 // Only invalid responses will have a type
-                                ui.showAlert(response.message, "alert alert-danger");
+                                ui.showAlert(response.message, "alert alert-danger", response.status >= 500);
                                 //if (response.status === 401) {
                                 //    window.location.href = "{{ path('logout') }}";
                                 //}
@@ -344,7 +344,7 @@
                                 // TODO: Hack to catch expired token
                                 window.location.href = "{{ path('logout') }}";
                             } else {
-                                ui.showAlert(response.message, "alert alert-danger");
+                                ui.showAlert(ui.errorText(response), "alert alert-danger", true);
                             }
                         });
                     }
@@ -355,6 +355,9 @@
                     buildDictionaryList: function (dictionaryObjects, containerId)
                     {
                         var container = document.getElementById(containerId);
+                        // Community layer: rebuilt from scratch, so "Retry"
+                        // does not list the dictionaries twice.
+                        container.innerHTML = "";
                         Array.prototype.forEach.call(dictionaryObjects, function (el, i) {
                             var dictionarySyncReport = document.createElement("a");
                             dictionarySyncReport.setAttribute("id", el.dictionary_name);
@@ -483,10 +486,38 @@
                         return dictionaryName;
                     },
 
-                    showAlert: function (message, alertStyle) {
-                        $("#alert").replaceWith("<div id='alert' class='" + alertStyle + " alert-margin-cspro'>" + message + "</div>");
+                    // Community layer: the message is inserted as text, and
+                    // a failed request can offer a "Retry" button.
+                    showAlert: function (message, alertStyle, withRetry) {
+                        var $alert = $("<div id='alert'></div>").addClass(alertStyle + " alert-margin-cspro")
+                                .append($("<span></span>").text(message || "Unexpected error."));
+                        if (withRetry) {
+                            $("<button type='button' class='btn btn-sm btn-default' style='margin-left:12px;'>Retry</button>")
+                                    .on("click", function () {
+                                        ui.clearAlert();
+                                        chain.updateSyncReportAfterPageReload();
+                                    })
+                                    .appendTo($alert);
+                        }
+                        $("#alert").replaceWith($alert);
                         $("#alert").show();
                     },
+
+                    // Readable reason of a failed Ajax call (it used to show
+                    // "undefined": a failed call has no "message" property).
+                    errorText: function (xhr) {
+                        if (xhr && xhr.responseJSON && xhr.responseJSON.message) {
+                            return xhr.responseJSON.message;
+                        }
+                        if (!xhr || xhr.status === 0) {
+                            return "No answer from the server (network error or timeout). Try again.";
+                        }
+                        if (xhr.status === 502 || xhr.status === 503 || xhr.status === 504) {
+                            return "The server took too long to answer (HTTP " + xhr.status + "). Try again.";
+                        }
+                        return "The server answered with an error (HTTP " + xhr.status + (xhr.statusText ? " " + xhr.statusText : "") + ").";
+                    },
+
 
                     clearAlert: function () {
                         $("#alert").replaceWith("<div id='alert' class='alert-placeholder-cspro alert-margin-cspro'></div>");

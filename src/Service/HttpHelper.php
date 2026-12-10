@@ -27,8 +27,16 @@ class HttpHelperErrorResponse {
         return '';
     }
 
+    // Community layer: a JSON error, in the format of the API errors, so the
+    // pages that decode the body show the reason instead of failing on
+    // invalid JSON (the Sync Report then displayed "undefined").
     public function getBody() {
-        return $this->message;
+        return json_encode([
+            'type'    => 'error',
+            'status'  => 500,
+            'code'    => 'api_unreachable',
+            'message' => 'CSWeb could not reach its API: ' . $this->message,
+        ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
 }

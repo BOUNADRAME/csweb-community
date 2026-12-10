@@ -44,6 +44,9 @@ services:
         arguments:
             -
               http_errors: false
+              # Community layer: fail fast when the internal API cannot be
+              # reached instead of waiting for the proxy timeout.
+              connect_timeout: 10
     
   
     #OAuthHelperService
