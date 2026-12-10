@@ -138,6 +138,41 @@ ajoutez `WITH_SQLSERVER=0` au `.env` avant le build. Le pilote SQL Server (envir
 Après une mise à jour, libérez la place des anciennes couches :
 `docker image prune -f`.
 
+### Image publiée (sans build sur le serveur)
+
+Depuis 8.0.18 / 8.1.24, chaque version publiée produit une image sur le GitHub
+Container Registry. Le serveur la télécharge au lieu de la construire : déploiement
+plus rapide, et la même image partout.
+
+| Tag d'image | Pointe vers | Usage |
+|---|---|---|
+| `8.0.18`, `8.1.24` | une version exacte, qui ne bouge plus | **production** : vous choisissez quand mettre à jour, retour arrière possible |
+| `8.0` / `8.1` | la dernière version de la ligne | suivre les correctifs automatiquement (tests, préproduction) |
+| `latest` | la dernière version de la ligne la plus récente (donc 8.1) | essais ; jamais en production, et jamais sur un serveur 8.0 |
+
+Les tags git (`v8.0.18`…) ne bougent jamais : seuls les tags d'image `8.0`, `8.1` et
+`latest` avancent, et uniquement quand une version plus récente sort.
+
+Le fichier `docker-compose.ghcr.yml` du dépôt remplace le build par l'image publiée.
+Dans le `.env` :
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml
+CSWEB_IMAGE_TAG=8.0.18
+```
+
+Puis, pour installer ou mettre à jour :
+
+```bash
+docker compose pull csweb
+docker compose --profile local-postgres up -d
+```
+
+Le reste ne change pas : bases de données, volumes, `.env`. Pour revenir en arrière,
+remettez l'ancienne valeur de `CSWEB_IMAGE_TAG` et relancez les deux commandes.
+Gardez un clone du dépôt sur le serveur : `docker-compose.yml` et les fichiers de
+`docker/` (configuration Apache et PHP) en viennent.
+
 ### Étape 3: Démarrer
 
 ```bash

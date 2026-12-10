@@ -471,6 +471,39 @@ limit: 100
 interval: '1 minute'
 ```
 
+## Erreurs Interface
+
+### UI-001: Sync Report affiche « undefined »
+
+**Symptôme** : la page **Sync Report** affiche un bandeau rouge « undefined », la liste
+des dictionnaires reste vide. Souvent, pas à chaque fois.
+
+**Cause** (jusqu'à 8.0.17 / 8.1.23) : un appel de la page échouait et la page affichait
+une propriété qui n'existe pas. Deux raisons à l'échec :
+- en 8.0 sous Docker, CSWeb appelait sa propre API par l'adresse publique sans son
+  port (`https://exemple.org:8443/api/` devenait `https://exemple.org/api/`), souvent
+  servie par autre chose, ou pas du tout ;
+- la liste des dictionnaires se connectait à chaque base de breakout, sans délai
+  maximal : une base lente ou injoignable faisait dépasser le délai du proxy.
+
+**Solution** : mettre à jour en 8.0.18 / 8.1.24. La liste lit les compteurs
+précalculés (comme Breakout Health), l'API interne est appelée sur l'Apache du
+conteneur, et un échec affiche sa vraie raison avec un bouton **Retry**.
+
+Si un message s'affiche encore :
+- « CSWeb could not reach its API » : vérifier `CSWEB_INTERNAL_API_URL` (vide par
+  défaut, voir [Variables d'environnement](/reference/config/environment#csweb_internal_api_url-adresse-interne-de-lapi)) ;
+- « The server took too long to answer » : relancer, puis regarder `var/logs` du conteneur.
+
+### UI-002: The sync report needs a MySQL / MariaDB breakout database
+
+**Cause** : le Sync Report joint, en une requête MySQL, les tables de breakout et les
+noms de zones de la base des métadonnées. Il ne fonctionne donc que si la base de
+breakout du dictionnaire est MySQL / MariaDB, sur le serveur des métadonnées.
+
+**Solution** : pour un breakout vers PostgreSQL ou SQL Server, suivre l'avancement
+dans **Breakout Health**, qui fonctionne avec tous les types de base.
+
 ## Erreurs Docker
 
 ### DCK-001: Port Already in Use

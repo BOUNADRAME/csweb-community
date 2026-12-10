@@ -180,6 +180,40 @@ CSWEB_PORT=9090
 
 ---
 
+### CSWEB_INTERNAL_API_URL Adresse interne de l'API.
+
+Adresse que CSWeb utilise pour appeler sa propre API (pages Data, Sync Report…),
+depuis le conteneur.
+
+**Défaut :** vide. CSWeb utilise alors `http://127.0.0.1/api/` en 8.0
+(`http://localhost/api/` en 8.1), c'est-à-dire l'Apache du conteneur, qui écoute
+sur le port 80.
+
+À ne renseigner que si Apache n'écoute pas sur 80 dans le conteneur. Ne mettez pas
+l'adresse publique (`https://exemple.org:8443/api/`) : depuis le conteneur, elle
+passe par Internet et le port publié, et les pages affichent « undefined » quand
+l'appel échoue. Jusqu'à 8.0.17, c'était le comportement par défaut en 8.0.
+
+---
+
+### CSWEB_IMAGE_TAG Version de l'image publiée.
+
+Utilisée seulement avec `docker-compose.ghcr.yml` (image téléchargée depuis le GitHub
+Container Registry au lieu d'être construite).
+
+**Défaut :** `8.0` sur la ligne 8.0, `8.1` sur la ligne 8.1 (dernière version de la ligne).
+
+En production, mettez une version exacte :
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml
+CSWEB_IMAGE_TAG=8.0.18
+```
+
+Voir [Docker Production › Image publiée](/guides/deployment/docker-prod#image-publiée-sans-build-sur-le-serveur).
+
+---
+
 ## MySQL Metadata (FIXE)
 
 ### MYSQL_HOST Nom d'hôte du serveur MySQL metadata.

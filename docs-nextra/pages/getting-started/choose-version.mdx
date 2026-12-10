@@ -193,6 +193,12 @@ s'ils ont été corrigés sur GitHub (sinon `git fetch` refuse avec « would clo
 Restez sur les tags de votre ligne : prendre un tag `v8.1.*` sur un serveur 8.0
 couperait la synchronisation des appareils CSPro 8.0.
 
+Il n'existe pas de tag git `latest` : un tag git désigne une seule version et ne
+bouge jamais, ce qui permet de savoir exactement ce qui tourne et de revenir en
+arrière. « La dernière version de la ligne », ce sont les branches `8.0.x` et
+`8.1.x`. Avec l'image Docker publiée, les tags d'image `8.0` et `8.1` jouent ce rôle
+(voir [Docker Production › Image publiée](/guides/deployment/docker-prod#image-publiée-sans-build-sur-le-serveur)).
+
 Pour changer de ligne sur un dépôt déjà cloné :
 
 ```bash
