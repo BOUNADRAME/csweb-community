@@ -28,10 +28,21 @@ class HttpHelperErrorResponseTest extends TestCase
         $this->assertSame('', $response->getHeader('Content-Type'));
     }
 
-    public function testGetBodyReturnsMessage(): void
+    public function testGetBodyIsAJsonApiError(): void
     {
-        $msg = 'Connection timed out';
-        $response = new HttpHelperErrorResponse($msg);
-        $this->assertSame($msg, $response->getBody());
+        // The pages decode the body as JSON: a network error must come back in
+        // the format of the API errors, with the reason in "message".
+        $response = new HttpHelperErrorResponse('Connection timed out');
+        $body = json_decode($response->getBody(), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('error', $body['type']);
+        $this->assertSame(500, $body['status']);
+        $this->assertSame('api_unreachable', $body['code']);
+        $this->assertStringContainsString('Connection timed out', $body['message']);
+    }
+
+    public function testGetBodyStaysValidJsonWithInvalidUtf8(): void
+    {
+        $response = new HttpHelperErrorResponse("bad \xB1 byte");
+        $this->assertIsArray(json_decode($response->getBody(), true));
     }
 }
