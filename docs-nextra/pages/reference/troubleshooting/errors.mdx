@@ -278,15 +278,27 @@ may not support it.
 plateforme qui lit les données du breakout), dont une table utilise un type que
 Doctrine ne connaît pas : tableau (`numeric[]`, `text[]`), PostGIS, type `enum`…
 Jusqu'à 8.0.16 / 8.1.22, CSWeb lisait toutes les colonnes de toutes les tables de la
-base pour retrouver celles du dictionnaire.
+base pour retrouver celles du dictionnaire, **tous schémas confondus** : la table en
+cause peut donc se trouver dans un autre schéma que `public`. Si `public` est vide, la
+liste complète se lit ainsi :
+
+```sql
+SELECT table_schema, table_name FROM information_schema.tables
+WHERE table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY 1, 2;
+```
+
+CSWeb crée ses tables dans `public` et, depuis 8.0.17 / 8.1.23, ne touche jamais
+aux tables des autres schémas, même si leur nom commence par celui du dictionnaire.
 
 **Solution** : mettre à jour en 8.0.17 / 8.1.23, puis enregistrer de nouveau la
 configuration (ou relancer le breakout) des dictionnaires en échec. CSWeb ne lit
-plus que les noms des tables.
+plus que les noms des tables. Un schéma `public` vide n'est pas un problème : le
+premier breakout de chaque dictionnaire y crée ses tables, puis les remplit.
 
 **Bonne pratique** : CSWeb supprime puis recrée les tables qui commencent par le nom du
 dictionnaire (`praps2_entretien_…`) quand le dictionnaire change. Dans une base partagée,
-aucune table de l'autre application ne doit commencer par ce préfixe. Le plus sûr est
+aucune table de l'autre application ne doit commencer par ce préfixe dans le schéma
+`public` ; garder les tables de l'autre application dans son propre schéma suffit. Le plus sûr est
 une base dédiée au breakout, que l'autre application lit.
 
 ## Erreurs OAuth2
