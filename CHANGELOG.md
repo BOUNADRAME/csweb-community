@@ -29,6 +29,30 @@ _Nothing yet._
 
 ---
 
+## [8.1.23] - 2026-12-10 (branch `8.1.x`)
+
+### Fixed
+
+- **Breakout configuration failed on a PostgreSQL database shared with another
+  application** ("Unknown database type _numeric requested,
+  Doctrine\DBAL\Platforms\PostgreSQL120Platform may not support it"). To find
+  the tables of a dictionary to (re)create, the breakout read every column of
+  every table in the target database, and stopped on any column type Doctrine
+  does not map (PostgreSQL arrays such as `numeric[]`, PostGIS, enums) used by
+  the other application. It now reads table names only. Still only the tables
+  of that dictionary are dropped.
+- On PostgreSQL, tables whose name needs quoting (`praps2_entretien_level-1`)
+  were skipped by that drop and left behind; they are dropped too.
+- The error message no longer says "changed since its last breakout" when the
+  dictionary is configured for the first time.
+
+### Upgrade
+
+`git checkout v8.1.23 && docker compose up -d --build`, then save the breakout
+configuration again (or run the breakout) for the dictionaries that failed.
+
+---
+
 ## [8.1.22] - 2026-12-09 (branch `8.1.x`)
 
 Breakout history instead of one log file per run.
