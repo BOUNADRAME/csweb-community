@@ -55,6 +55,8 @@ services:
       - APP_ENV=${APP_ENV:-prod}
       - APP_DEBUG=${APP_DEBUG:-false}
       - APP_TIMEZONE=${APP_TIMEZONE:-UTC}
+      # Internal API address (empty = http://127.0.0.1/api/ in the container)
+      - CSWEB_INTERNAL_API_URL=${CSWEB_INTERNAL_API_URL:-}
 
       # Breakout Configuration (ESSENTIEL)
       - BREAKOUT_MODE=${BREAKOUT_MODE:-local}

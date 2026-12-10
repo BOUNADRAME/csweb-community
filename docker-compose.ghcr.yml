@@ -1,0 +1,18 @@
+# ============================================================================
+# CSWeb Community - run the published image instead of building it
+# ============================================================================
+# Pulls ghcr.io/bounadrame/csweb-community from the GitHub Container Registry
+# (published for every release tag) instead of building the image on the
+# server. Everything else (databases, volumes, .env) stays the same.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull csweb
+#   docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+#
+# Or once in .env:  COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml
+#
+# CSWEB_IMAGE_TAG: a fixed version in production (8.0.18), so you choose when
+# to update and can go back; "8.0" follows the newest 8.0.x release.
+services:
+  csweb:
+    image: ghcr.io/bounadrame/csweb-community:${CSWEB_IMAGE_TAG:-8.0}
+    pull_policy: always

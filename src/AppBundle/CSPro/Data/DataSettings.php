@@ -308,13 +308,26 @@ public function getDataCounts(&$dataSettings) {
             // alors que le breakout a réussi. On aligne sur BreakoutStatusService.
             $name_dict = strtolower(str_replace(" ", "_", str_replace("_DICT", "", $dataSetting['name'])))."_";
 
-            $stm = "SELECT count(*) FROM `" . $dataSetting['name'] . "` WHERE `deleted` = 0";
-            $caseCount = (int) $this->pdo->fetchValue($stm);
-            $dataSetting['totalCases'] = $caseCount;
+            try {
+                $stm = "SELECT count(*) FROM `" . $dataSetting['name'] . "` WHERE `deleted` = 0";
+                $dataSetting['totalCases'] = (int) $this->pdo->fetchValue($stm);
+            } catch (\Throwable $e) {
+                // Community layer: a missing source table must not break the
+                // whole list (Data Settings, Sync Report).
+                $this->logger->error('Failed counting source cases of ' . $dataSetting['name'], ["context" => (string) $e]);
+            }
 
     //get number of cases processsed.
             $connectionParams = $this->buildConnectionParams($dataSetting);
+            // Community layer: short connection timeout, as for "Test
+            // connection": an unreachable breakout database no longer holds the
+            // page until the proxy gives up.
+            if (in_array($connectionParams['driver'], ['pdo_pgsql', 'pdo_mysql'], true)) {
+                $connectionParams['driverOptions'] = [\PDO::ATTR_TIMEOUT => 5];
+            }
             $config = new Configuration();
+            // A connection of the previous dictionary must not be reused.
+            $conn = null;
             try {
                 $conn = DriverManager::getConnection($connectionParams, $config);
 
@@ -330,7 +343,8 @@ public function getDataCounts(&$dataSettings) {
                     $dataSetting['lastProcessedTime'] = $row['modified_time'];
                 }
             } catch (\Exception $e) {
-                if (strpos((string) $e, 'SQLSTATE[42S02]') == FALSE) {
+                // 42S02 (MySQL) / 42P01 (PostgreSQL): tables not created yet.
+                if (strpos((string) $e, 'SQLSTATE[42S02]') === false && strpos((string) $e, 'SQLSTATE[42P01]') === false) {
                     $this->logger->error('Failed getting case counts and last processed time', ["context" => (string) $e]);
                 }
             }

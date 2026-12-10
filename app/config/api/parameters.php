@@ -11,10 +11,19 @@ $password = DBPASS;
 $password = str_replace("%", "%%", $password); //escape % character if any in the password
 $container->setParameter('database_password', $password);
 $container->setParameter('cspro_rest_api_url', API_URL);
-// Internal API URL for server-side calls (HttpHelper): use port 80 inside Docker
+// Internal API URL for server-side calls (HttpHelper).
+// Community layer: inside the Docker image the API is always served by the
+// container's own Apache, at http://127.0.0.1/api/. The previous rule only
+// removed the port of the public URL (https://example.org:8443/api/ became
+// https://example.org/api/): every page then called the API through the
+// public address, on another port, often answered by something else or
+// not at all, and the pages showed "undefined" from time to time.
+// CSWEB_INTERNAL_API_URL overrides it when needed.
 $internalApiUrl = API_URL;
-if (file_exists('/.dockerenv') || getenv('BREAKOUT_MODE') !== false) {
-    $internalApiUrl = preg_replace('#://([^:/]+)(:\d+)?/#', '://$1/', $internalApiUrl);
+if (getenv('CSWEB_INTERNAL_API_URL')) {
+    $internalApiUrl = rtrim(getenv('CSWEB_INTERNAL_API_URL'), '/') . '/';
+} elseif (file_exists('/.dockerenv') || getenv('BREAKOUT_MODE') !== false) {
+    $internalApiUrl = 'http://127.0.0.1/api/';
 }
 $container->setParameter('cspro_internal_api_url', $internalApiUrl);
 $container->setParameter('csweb_api_files_folder', FILES_FOLDER);

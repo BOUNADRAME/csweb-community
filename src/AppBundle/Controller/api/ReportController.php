@@ -15,6 +15,7 @@ use AppBundle\CSPro\Geocode\GeocodeValidator;
 use AppBundle\CSPro\DBConfigSettings;
 use AppBundle\CSPro\DictionaryHelper;
 use AppBundle\CSPro\Data\DataSettings;
+use AppBundle\Service\BreakoutStatusService;
 use PDO;
 
 function StandardizeIntFromHeader($value, $nullDefault) {
@@ -530,27 +531,49 @@ class ReportController extends AbstractController implements ApiTokenAuthenticat
 
     #[Route('/report-dictionaries', methods: ['GET'])]
             function getReportDictionariesList(Request $request): CSProResponse {
-        // only include dictionaries with at least one processed case
+        // Community layer: dictionaries with at least one case in their
+        // breakout database. The counts come from the counters precomputed by
+        // csweb:breakout-metrics (the ones Breakout Health shows); a dictionary
+        // without a stored count is counted live, with a short connection
+        // timeout. The previous code connected to every breakout database on
+        // each page load without a timeout: one slow or unreachable database
+        // made the request time out and the page show "undefined".
         $result = [];
-
+        $notMysql = [];
         try {
-            $dataSettings = new DataSettings($this->pdo, $this->logger);
-            $dataSettings = $dataSettings->getDataSettings();
-            foreach ($dataSettings as $dataSetting) {
-                if (0 < $dataSetting['processedCases']) {
-                    // at least one processed case exists
-                    $dictionary = array('dictionary_name' => $dataSetting['name'], 'dictionary_label' => $dataSetting['label']);
-                    array_push($result, $dictionary);
+            $status = new BreakoutStatusService($this->pdo, $this->logger);
+            $page = 1;
+            do {
+                $list = $status->getStatusList(['breakout_configured' => true], $page, 100, true);
+                foreach ($list['data'] as $entry) {
+                    if ((int) ($entry['processed_cases'] ?? 0) <= 0) {
+                        continue;
+                    }
+                    // The sync report joins the breakout tables with the
+                    // metadata database in one MySQL query.
+                    if (strtolower((string) ($entry['db_type'] ?? '')) !== 'mysql') {
+                        $notMysql[] = $entry['dictionary'];
+                        continue;
+                    }
+                    $result[] = ['dictionary_name' => $entry['dictionary'], 'dictionary_label' => $entry['label']];
                 }
+                $page++;
+            } while ($page <= (int) ($list['pages'] ?? 1));
+
+            usort($result, fn($a, $b) => strnatcasecmp((string) $a['dictionary_label'], (string) $b['dictionary_label']));
+            if (!$result && $notMysql) {
+                $response = new CSProResponse();
+                $response->setError(400, 'report_requires_mysql',
+                    'The sync report needs a MySQL / MariaDB breakout database. These dictionaries use another database type: '
+                    . implode(', ', $notMysql) . '. Breakout Health shows their progress.');
+            } else {
+                $response = new CSProResponse(json_encode($result, JSON_THROW_ON_ERROR), CSProResponse::HTTP_OK);
             }
-            usort($result, function ($a, $b) {return strnatcmp($a['label'] , $b['label']);});
-            $response = new CSProResponse(json_encode($result, JSON_THROW_ON_ERROR), CSProResponse::HTTP_OK);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             $this->logger->error('Failed getting list of dictionaries for sync report', ["context" => (string) $e]);
-            $result ['code'] = 500;
-            $result ['description'] = 'Failed getting list of dictionaries for sync report';
-            $response = new CSProResponse ();
-            $response->setError($result ['code'], 'sync_report_get_dictionaries_error', $result ['description']);
+            $response = new CSProResponse();
+            $response->setError(500, 'sync_report_get_dictionaries_error',
+                'Failed getting the list of dictionaries for the sync report: ' . $e->getMessage());
         }
 
         $response->headers->set('Content-Length', strlen($response->getContent()));

@@ -117,7 +117,7 @@ class ReportController extends AbstractController implements TokenAuthenticatedC
         } else
             $filteredRowCount = 0;
 
-        $syncReportlist = json_decode($apiResponse->getBody(), null, 512, JSON_THROW_ON_ERROR);
+        $syncReportlist = $this->decodeApiBody($apiResponse);
         $result = ["data" => $syncReportlist, "draw" => $draw, "recordsTotal" => $totalRowCount, "recordsFiltered" => $filteredRowCount];
         $response = new Response(json_encode($result, JSON_THROW_ON_ERROR));
         $response->headers->set('Content-Length', strlen($response->getContent()));
@@ -154,7 +154,7 @@ class ReportController extends AbstractController implements TokenAuthenticatedC
             'Accept' => 'application/json',
         ]);
 
-        $reportDictionaryList = json_decode($apiResponse->getBody(), null, 512, JSON_THROW_ON_ERROR);
+        $reportDictionaryList = $this->decodeApiBody($apiResponse);
         $response = new Response(json_encode($reportDictionaryList, JSON_THROW_ON_ERROR));
         $response->headers->set('Content-Length', strlen($response->getContent()));
         return $response;
@@ -172,7 +172,7 @@ class ReportController extends AbstractController implements TokenAuthenticatedC
             'Accept' => 'application/json',
         ]);
 
-        $reportDictionaryList = json_decode($apiResponse->getBody(), null, 512, JSON_THROW_ON_ERROR);
+        $reportDictionaryList = $this->decodeApiBody($apiResponse);
         $response = new Response(json_encode($reportDictionaryList, JSON_THROW_ON_ERROR));
         $response->headers->set('Content-Length', strlen($response->getContent()));
         return $response;
@@ -193,7 +193,7 @@ class ReportController extends AbstractController implements TokenAuthenticatedC
             'x-csw-report-dictionary' => $dictionary
         ]);
 
-        $reportDictionaryIdsList = json_decode($apiResponse->getBody(), null, 512, JSON_THROW_ON_ERROR);
+        $reportDictionaryIdsList = $this->decodeApiBody($apiResponse);
         $response = new Response(json_encode($reportDictionaryIdsList, JSON_THROW_ON_ERROR));
         $response->headers->set('Content-Length', strlen($response->getContent()));
         return $response;
@@ -286,4 +286,25 @@ class ReportController extends AbstractController implements TokenAuthenticatedC
         return $response;
     }
 
+
+    /**
+     * Community layer: body of an internal API answer, or an error object in
+     * the API format when it is not JSON (an HTML error page, a proxy
+     * timeout): the page then shows the reason instead of "undefined".
+     */
+    private function decodeApiBody($apiResponse): mixed {
+        $body = (string) $apiResponse->getBody();
+        try {
+            return json_decode($body, null, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            $status = (int) $apiResponse->getStatusCode();
+            $this->logger->error('Invalid JSON from the internal API (HTTP ' . $status . '): ' . substr($body, 0, 500));
+            return [
+                'type'    => 'error',
+                'status'  => $status >= 400 ? $status : 500,
+                'code'    => 'api_invalid_response',
+                'message' => 'The CSWeb API returned an unexpected answer (HTTP ' . $status . '). Details are in the CSWeb log.',
+            ];
+        }
+    }
 }

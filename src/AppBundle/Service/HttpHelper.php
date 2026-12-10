@@ -27,8 +27,16 @@ class HttpHelperErrorResponse {
         return '';
     }
 
+    // Community layer: a JSON error, in the format of the API errors, so the
+    // pages that decode the body show the reason instead of failing on
+    // invalid JSON (the Sync Report then displayed "undefined").
     public function getBody() {
-        return $this->message;
+        return json_encode([
+            'type'    => 'error',
+            'status'  => 500,
+            'code'    => 'api_unreachable',
+            'message' => 'CSWeb could not reach its API: ' . $this->message,
+        ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
 }
@@ -47,13 +55,15 @@ class HttpHelper {
         $response = null;
         try {
             $response = $this->client->request($method, $uri, ['body' => $body, 'headers' => $headers]);
-        } catch (GuzzleHttp\Exception\RequestException $e) {
-            if ($response->hasResponse())
+        } catch (\GuzzleHttp\Exception\RequestException $e) {
+            // Community layer: was "$response->hasResponse()" on a null
+            // $response, and the class name was resolved in this namespace.
+            if ($e->hasResponse())
                 $response = $e->getResponse();
             else
                 $response = new HttpHelperErrorResponse($e->getMessage());
             $this->logger->error('RequestException calling: ' . $uri);
-            $this->logger->error($response->getBody());
+            $this->logger->error((string) $response->getBody());
         } catch (\Exception $e) {
             // Despite what Guzzle doc says, there are cases where
             // Guzzle throws an exception that is not derived
