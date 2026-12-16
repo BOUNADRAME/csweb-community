@@ -45,6 +45,12 @@
                 <div class="hide-if-empty bg-white collapse-inner rounded" id="map-report-dictionaries"></div>
             </div>
         </li>
+                        <li id="sync-activity-nav-item" class="nav-item {{ app.request.attributes.get('_route') == 'syncActivity' ? 'active' : '' }}">
+                            <a class="nav-link" href="{{ path('syncActivity') }}">
+                                <i class="fas fa-fw fa-mobile-alt"></i>
+                                <span>Sync Activity</span>
+                            </a>
+                        </li>
     {% endif %}
 {% endblock %}
 {# nav #}

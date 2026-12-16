@@ -13,6 +13,7 @@ use App\Service\PdoHelper;
 use App\CSPro\Data\BreakoutScheduler;
 use App\Service\BreakoutRunner;
 use App\Service\BreakoutStatusService;
+use App\Service\SyncActivityService;
 use Psr\Log\LoggerInterface;
 
 class SchedulerRunCommand extends Command {
@@ -20,7 +21,7 @@ class SchedulerRunCommand extends Command {
     protected static $defaultName = 'csweb:scheduler-run';
     use LockableTrait;
 
-    public function __construct(private PdoHelper $pdo, private KernelInterface $kernel, private LoggerInterface $logger, private BreakoutStatusService $breakoutStatus, private BreakoutRunner $runner) {
+    public function __construct(private PdoHelper $pdo, private KernelInterface $kernel, private LoggerInterface $logger, private BreakoutStatusService $breakoutStatus, private BreakoutRunner $runner, private SyncActivityService $syncActivity) {
         parent::__construct();
     }
 
@@ -63,6 +64,7 @@ class SchedulerRunCommand extends Command {
             $this->release();
             $this->runner->purgeLogs();
             $this->refreshStaleCounters($onlyId);
+            $this->refreshSyncActivity($onlyId);
             return Command::SUCCESS;
         }
 
@@ -89,7 +91,25 @@ class SchedulerRunCommand extends Command {
 
         $this->release();
         $this->refreshStaleCounters($onlyId);
+        $this->refreshSyncActivity($onlyId);
         return Command::SUCCESS;
+    }
+
+    /**
+     * Community layer: keeps the Sync Activity page up to date (indexes on
+     * the sync history, then the synchronizations added since the last pass),
+     * so the page itself has little or nothing left to read.
+     */
+    private function refreshSyncActivity(?int $onlyId): void {
+        if ($onlyId !== null) {
+            return;
+        }
+        try {
+            $this->syncActivity->ensureHistoryIndexes(false);
+            $this->syncActivity->refresh(20.0);
+        } catch (\Throwable $e) {
+            $this->logger->warning('Sync activity refresh failed: ' . $e->getMessage());
+        }
     }
 
     /**

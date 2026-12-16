@@ -99,6 +99,31 @@
     </div>
 
     <!-- KPI tiles -->
+    {% if is_granted('ROLE_REPORTS') or is_granted('ROLE_REPORTS.READ') %}
+    {# Community layer: field follow-up next to the breakout health. #}
+    <div id="sync-activity-strip" class="mb-3" style="display:none; background:#fff; border-radius:4px; padding:8px 14px; box-shadow:0 .15rem 1.75rem 0 rgba(58,59,69,.08); font-size:.88rem;">
+        <i class="fas fa-mobile-alt text-primary"></i> <b>Agents</b>
+        <a class="ml-3" href="{{ path('syncActivity') }}?status=ok"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#1cc88a"></span> <span id="sas-ok">0</span> up to date</a>
+        <a class="ml-3" href="{{ path('syncActivity') }}?status=late"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#f6c23e"></span> <span id="sas-late">0</span> late</a>
+        <a class="ml-3 font-weight-bold" href="{{ path('syncActivity') }}?status=silent"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#e74a3b"></span> <span id="sas-silent">0</span> silent</a>
+        <a class="ml-3" href="{{ path('syncActivity') }}?status=never"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#b7b9cc"></span> <span id="sas-never">0</span> never synced</a>
+        <a class="float-right" href="{{ path('syncActivity') }}">Sync Activity &raquo;</a>
+    </div>
+    <script>
+        document.addEventListener("DOMContentLoaded", function () {
+            function loadStrip() {
+                $.getJSON("{{ path('syncActivityData') }}", { view: "agents", length: 0 }).done(function (res) {
+                    if (!res.counters) return;
+                    var c = res.counters, total = c.ok + c.late + c.silent + c.never;
+                    ["ok", "late", "silent", "never"].forEach(function (k) { $("#sas-" + k).text(Number(c[k]).toLocaleString("en-US")); });
+                    $("#sync-activity-strip").toggle(total > 0);
+                });
+            }
+            loadStrip();
+            setInterval(function () { if (!document.hidden) loadStrip(); }, 120000);
+        });
+    </script>
+    {% endif %}
     <div class="kpi-row">
         <div class="kpi-card"        id="kpi-dicts"      data-filter="all">
             <div class="kpi-label">Dictionaries</div>
