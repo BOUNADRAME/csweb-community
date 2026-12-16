@@ -521,9 +521,10 @@ configuration and process the cases », en rouge.
 
 | Symptôme | Cause et solution |
 |---|---|
-| L'agent est absent | Son rôle n'est pas suivi : **Sync Activity › Settings › Tracked roles**. Par défaut, Administrator (et Developer en 8.1) ne sont pas suivis. |
+| L'agent est absent | Il n'a jamais synchronisé et son rôle n'est pas suivi : **Sync Activity › Settings › Tracked roles**. Avant 8.0.20 / 8.1.26, un compte administrateur qui synchronisait était aussi masqué : mettez à jour. |
+| Une seule ligne pour toutes les tablettes | Compte partagé sans agent déclaré dans le questionnaire : vérifiez les variables dans **Settings**, ou utilisez l'onglet **Devices**. |
 | Colonne 📋 vide | Aucune variable agent trouvée dans le dictionnaire, ou aucune case envoyée par l'agent. **Settings › Agent details in the questionnaire** pour choisir les variables. |
-| « account used by several agents? » | Les dernières cases du compte déclarent des agents différents : compte partagé. Donnez un compte par agent. |
+| « Could not read this dictionary: … » | Le message donne la raison ; envoyez-la avec le log CSWeb si elle n'est pas claire. |
 | « Reading history: … left » ne diminue pas | Le cron `csweb:scheduler-run` ne tourne pas : voir [Web Scheduler](/guides/admin/scheduler). |
 
 Détails : [Suivi des synchronisations](/guides/admin/sync-activity#dépannage).

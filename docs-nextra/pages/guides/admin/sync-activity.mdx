@@ -47,9 +47,18 @@ ancienne en premier.
 
 ### Agents
 
-Une ligne par compte CSWeb :
+Une ligne **par agent**. L'agent est la personne **déclarée dans le questionnaire**
+(code ou nom de l'agent) quand les cases le disent ; sinon, c'est le **compte CSWeb**.
 
-- **Agent** : nom complet et rôle du compte. Un clic ouvre le Journal de cet agent.
+C'est ce qui permet le suivi quand **toutes les tablettes se connectent avec le même
+compte** (par exemple un compte `cspro` commun) : la page montre quand même une ligne
+par agent, avec sa dernière synchronisation. Le compte utilisé apparaît sous le nom,
+avec 👥 **account shared by N agents** quand plusieurs agents l'utilisent. Depuis
+8.0.20 / 8.1.26.
+
+- **Agent** : nom de l'agent (déclaré, ou nom complet du compte) et compte(s)
+  utilisé(s). Un clic ouvre le Journal : celui du compte, ou celui de la tablette
+  pour un agent d'un compte partagé.
 - **Contact** : téléphone et e-mail du compte (menu **Users**), puis, avec l'icône
   📋, les informations **déclarées dans le questionnaire** : nom, code agent,
   téléphone et superviseur, lus dans la dernière case envoyée. Voir
@@ -60,12 +69,12 @@ Une ligne par compte CSWeb :
 - **Dictionaries**, **Syncs** et **Cases** : dictionnaires synchronisés, nombre de
   synchronisations et de cases envoyées sur la **période** choisie.
 
-Deux signalements :
+Tous les comptes qui ont synchronisé apparaissent, **quel que soit leur rôle**, y
+compris un compte administrateur utilisé sur les tablettes. **no CSWeb account**
+signale un compte qui a synchronisé mais n'existe plus dans **Users**.
 
-- ⚠️ **account used by several agents?** : les dernières cases de ce compte déclarent
-  des agents différents. C'est le cas typique d'un compte partagé par une équipe :
-  le compte ne dit plus qui a synchronisé.
-- **no CSWeb account** : le compte a synchronisé mais n'existe plus dans **Users**.
+Une tablette qui ne fait que recevoir (aucune case envoyée) est rattachée à l'agent
+de son compte quand ce compte n'a qu'un agent.
 
 ### Devices
 
@@ -128,8 +137,10 @@ l'agent, en croisant pour chaque variable :
 
 - **le nom et le libellé**, en français, anglais, portugais et espagnol, abréviations
   comprises : `ENQ`, `ENQUETEUR`, `AR`, `AGENT`, `INTERVIEWER`, `ENUMERATOR`,
-  `SUP`, `CHEF_EQUIPE`, `CE`, `TEL`, `PHONE`, `NOM`, `NAME`… Le libellé compte autant
-  que le nom : `V105` « Nom de l'agent recenseur » est trouvée ;
+  `USER`, `LOGIN`, `UTILISATEUR`, `SUP`, `CHEF_EQUIPE`, `CE`, `TEL`, `PHONE`, `NOM`,
+  `NAME`… Le libellé compte autant que le nom : `V105` « Nom de l'agent recenseur »
+  est trouvée. Les dictionnaires de connexion des applications (`USER_LOGIN`,
+  `USER_NAME`, `USER_PHONE`, `USER_NAME_CE`) sont reconnus ;
 - **la place dans le dictionnaire** : identifiants de la case et variables
   d'identification, qui n'apparaissent qu'une fois. Celles d'un tableau (membres du
   ménage) sont écartées ;
@@ -138,8 +149,9 @@ l'agent, en croisant pour chaque variable :
 - **les valeurs des dernières cases** : 8 à 15 chiffres pour un téléphone, du texte
   pour un nom.
 
-Le téléphone ou le nom du **répondant** (« Téléphone du chef de ménage ») n'est
-jamais retenu : la variable doit désigner l'agent ou le superviseur.
+Ne sont jamais retenus : le téléphone ou le nom du **répondant** (« Téléphone du chef
+de ménage »), d'un **formateur**, un **mot de passe**, un **nombre** (`NBRE_ENQ`
+« Nombre d'enquêteurs »), un **type**, une **date**, une **zone** ou un **e-mail**.
 
 Quand le dictionnaire change (nouvelle version de l'application), CSWeb refait la
 détection. Les choix validés par un administrateur sont conservés tant que la
@@ -186,9 +198,10 @@ Laisser le champ vide supprime le nom.
 Les seuils s'expriment en minutes, heures ou jours. Les réglages sont **enregistrés en
 base** et partagés par tous les utilisateurs : **aucune variable d'environnement**.
 
-Les **rôles suivis** décident des comptes listés dans l'onglet Agents et comptés comme
-« jamais synchronisés ». Ainsi, les comptes d'administration ou de test ne faussent
-pas les compteurs. Le Journal, lui, montre toutes les synchronisations.
+Les **rôles suivis** décident seulement des comptes **sans aucune synchronisation**
+listés comme « jamais synchronisés » : un compte d'administration jamais utilisé ne
+fausse pas ce compteur. Un compte qui a synchronisé est toujours listé, quel que soit
+son rôle ; pour le masquer, utilisez le filtre **rôle**.
 
 ## Sur le tableau de bord
 
@@ -236,8 +249,9 @@ mise à jour après de nouvelles synchronisations en 0,03 s.
 
 | Symptôme | Cause et solution |
 |---|---|
-| Un agent n'apparaît pas | Son rôle n'est pas suivi (**Settings › Tracked roles**), ou il n'a aucun compte CSWeb et n'a jamais synchronisé. |
-| Un administrateur apparaît comme agent | Décochez son rôle dans **Tracked roles**. |
+| Un agent n'apparaît pas | Il n'a jamais synchronisé et son rôle n'est pas suivi (**Settings › Tracked roles**). |
+| Une seule ligne pour toutes les tablettes | Elles partagent un compte et le questionnaire ne déclare pas l'agent : vérifiez les variables dans **Settings**, ou utilisez l'onglet **Devices** (une ligne par tablette). |
+| Un compte administrateur apparaît | Il a synchronisé : filtre **rôle** pour le masquer. |
 | La colonne 📋 est vide | Aucune variable agent trouvée dans ce dictionnaire, ou l'agent n'a encore envoyé aucune case (synchronisations en réception seule). Vérifiez dans **Settings**. |
 | Mauvaise variable détectée | **Settings** › dictionnaire › choisissez la bonne variable › **Save variables**. |
 | « Reading history » ne diminue pas | Le planificateur ne tourne pas : vérifiez le cron (`csweb:scheduler-run`), voir [Web Scheduler](/guides/admin/scheduler). La page avance quand même un peu à chaque chargement. |
