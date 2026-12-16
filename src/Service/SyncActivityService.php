@@ -29,6 +29,9 @@ use Psr\Log\LoggerInterface;
  * labels, value sets, sample values) and can be corrected in the page. Only
  * the last case sent by each account + device is read.
  *
+ * Every account that synchronized is listed; the tracked roles only decide
+ * which accounts without any sync count as "never synced".
+ *
  * Settings (status thresholds, tracked roles, dictionary variables, device
  * names) are kept in the database and edited in the page: no environment
  * variable.
@@ -194,7 +197,7 @@ class SyncActivityService {
         $this->pdo->perform(
             'INSERT INTO `' . self::T_SETTINGS . '` (`name`, `value`) VALUES (:n, :v)
              ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)',
-            ['n' => $name, 'v' => json_encode($value, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
+            ['n' => $name, 'v' => json_encode($value, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR)]);
         $this->settingsCache = null;
     }
 
@@ -549,7 +552,7 @@ class SyncActivityService {
         $level = $levels[0];
         $pos = 0;
         foreach ($level->getIdItems() ?? [] as $item) {
-            $out[strtoupper($item->getName())] = ['item' => $item, 'record' => null, 'id' => true, 'label' => (string) $item->getLabel(), 'position' => $pos++];
+            $out[strtoupper($item->getName())] = ['item' => $item, 'record' => null, 'id' => true, 'label' => self::utf8((string) $item->getLabel()), 'position' => $pos++];
         }
         foreach ($level->getRecords() ?? [] as $record) {
             if ((int) $record->getMaxRecords() !== 1) {
@@ -559,10 +562,15 @@ class SyncActivityService {
                 if ((int) $item->getOccurrences() > 1) {
                     continue;
                 }
-                $out[strtoupper($item->getName())] ??= ['item' => $item, 'record' => strtoupper($record->getName()), 'id' => false, 'label' => (string) $item->getLabel(), 'position' => $pos++];
+                $out[strtoupper($item->getName())] ??= ['item' => $item, 'record' => strtoupper($record->getName()), 'id' => false, 'label' => self::utf8((string) $item->getLabel()), 'position' => $pos++];
             }
         }
         return $out;
+    }
+
+    /** Valid UTF-8 (labels or values saved in Windows-1252 are converted). */
+    private static function utf8(string $s): string {
+        return mb_check_encoding($s, 'UTF-8') ? $s : mb_convert_encoding($s, 'UTF-8', 'Windows-1252');
     }
 
     private static function norm(string $s): string {
@@ -582,11 +590,23 @@ class SyncActivityService {
 
     private const W_AGENT = ['ENQ', 'ENQUETEUR', 'ENQUETEURS', 'ENQUETRICE', 'AGENT', 'AGT', 'AR', 'RECENSEUR', 'RECENSEURS', 'RECENSEMENT_AGENT',
         'INTERVIEWER', 'INTERV', 'INTVW', 'ENUMERATOR', 'ENUM', 'OPERATEUR', 'OPERATOR', 'COLLECTEUR', 'ENTREVISTADOR', 'ENTREVISTADORA',
-        'RECENSEADOR', 'INQUIRIDOR', 'ENCUESTADOR', 'INT', 'ENQR', 'EMPADRONADOR'];
+        'RECENSEADOR', 'INQUIRIDOR', 'ENCUESTADOR', 'INT', 'ENQR', 'EMPADRONADOR',
+        // Login dictionaries of CSPro applications: USER_LOGIN, USER_NAME, USER_PHONE…
+        'USER', 'USR', 'UTILISATEUR', 'LOGIN', 'USAGER'];
     private const W_SUPERVISOR = ['SUP', 'SUPERV', 'SUPERVISEUR', 'SUPERVISEURE', 'SUPERVISOR', 'SUPERVISORA', 'CHEF', 'CE', 'CONTROLEUR',
         'CONTROLLER', 'CONTROLADOR', 'TEAMLEADER', 'TL', 'LEADER', 'CHEFEQUIPE'];
-    private const W_NAME = ['NOM', 'NAME', 'NOME', 'NOMBRE', 'PRENOM', 'PRENOMS'];
-    private const W_CODE = ['CODE', 'COD', 'CODIGO', 'ID', 'IDENT', 'IDENTIFIANT', 'NUM', 'NUMERO', 'NO', 'MATRICULE', 'N'];
+    private const W_NAME = ['NOM', 'NAME', 'NOME', 'PRENOM', 'PRENOMS', 'FULLNAME'];
+    private const W_CODE = ['CODE', 'COD', 'CODIGO', 'ID', 'IDENT', 'IDENTIFIANT', 'NUM', 'NUMERO', 'NO', 'MATRICULE', 'N', 'LOGIN'];
+    /**
+     * Never the agent's code, name or phone: passwords, counts, types,
+     * dates, places, e-mail, and other people (trainer, household head,
+     * respondent).
+     */
+    private const W_EXCLUDE = ['PASS', 'PASSE', 'PASSWORD', 'PWD', 'MDP', 'PIN', 'SECRET',
+        'NBRE', 'NOMBRE', 'NB', 'NBR', 'TOTAL', 'COUNT', 'EFFECTIF',
+        'TYPE', 'STATUT', 'STATUS', 'ETAT', 'DATE', 'HEURE', 'TIME', 'LAST', 'DERNIERE', 'CONNEXION', 'CONNECT', 'LASTCONNECT',
+        'ZONE', 'REGION', 'DEPARTMENT', 'DEPARTEMENT', 'COMMUNE', 'INFO', 'EMAIL', 'MAIL', 'ADRESSE', 'ADDRESS',
+        'FORMATEUR', 'TRAINER', 'MENAGE', 'HOUSEHOLD', 'REPONDANT', 'RESPONDENT', 'ENQUETE', 'CM'];
     private const W_PHONE = ['TEL', 'TELEPHONE', 'TELEFONE', 'TELEFONO', 'PHONE', 'PORTABLE', 'CELL', 'CELLULAR', 'MOBILE', 'GSM', 'CONTACT', 'CEL'];
 
     private static function has(array $tokens, array $words): bool {
@@ -623,7 +643,7 @@ class SyncActivityService {
         if ($v === null || is_array($v)) {
             return null;
         }
-        $v = trim((string) $v);
+        $v = trim(self::utf8((string) $v));
         return $v === '' ? null : $v;
     }
 
@@ -688,15 +708,24 @@ class SyncActivityService {
         if ($loaded === null) {
             return $result;
         }
-        $cands = $this->candidateItems($loaded['dict']);
+        try {
+            $cands = $this->candidateItems($loaded['dict']);
+        } catch (\Throwable $e) {
+            $this->logger->warning("Sync activity: variables of dictionary $dictId could not be listed: " . $e->getMessage());
+            return $result;
+        }
         $samples = $this->sampleCases($dictId);
         foreach ($cands as $name => $c) {
+          try {
             $t = self::tokens($name, $c['label']);
             $agent = self::has($t, self::W_AGENT) || self::labelMentionsAgent($c['label']);
             $sup = self::has($t, self::W_SUPERVISOR) || self::labelMentionsSupervisor($c['label']);
             $isName = self::has($t, self::W_NAME);
             $isCode = self::has($t, self::W_CODE);
             $isPhone = self::has($t, self::W_PHONE);
+            if (self::has($t, self::W_EXCLUDE)) {
+                continue;
+            }
             $alpha = $c['item']->isAlpha();
             $labelled = self::labelledValues($c['item']);
 
@@ -730,6 +759,9 @@ class SyncActivityService {
                 $score = 9 + $bonus + ($isName ? 2 : 0) + ($labelled >= 3 ? 2 : 0);
                 $this->keepBest($result, 'supervisor', $name, $score, 'name/label mention the supervisor / team leader');
             }
+          } catch (\Throwable $e) {
+            $this->logger->warning("Sync activity: variable $name of dictionary $dictId skipped: " . $e->getMessage());
+          }
         }
         foreach ($result as $role => $r) {
             if ($r['score'] < 10) {
@@ -987,70 +1019,124 @@ class SyncActivityService {
         return trim(trim((string) $u['first_name']) . ' ' . trim((string) $u['last_name']));
     }
 
+    /**
+     * One row per agent. When the questionnaire declares who the agent is
+     * (code or name), the agent is that person, even if several tablets share
+     * one CSWeb account (common: one "cspro" account for every tablet). Else
+     * the agent is the CSWeb account.
+     */
     private function buildAgents(array $last, array $period, array $contacts, array $labels, array $users, array $dicts, int $now, array $settings, bool $withNever): array {
         $tracked = array_flip($settings['tracked_roles']);
         $agents = [];
+        $identitiesByAccount = [];
+        $syncedAccounts = [];
+        $identity = function (?array $info): ?string {
+            $code = $info !== null ? trim((string) $info['code']) : '';
+            $name = $info !== null ? trim((string) $info['name']) : '';
+            if ($code === '' && $name === '') {
+                return null;
+            }
+            return 'agent:' . ($code !== '' ? 'c:' . mb_strtolower($code) : 'n:' . mb_strtolower($name));
+        };
         foreach ($last as $l) {
-            $u = $l['username'];
-            $a = &$agents[$u];
-            $a ??= ['devices' => [], 'dicts' => [], 'last_time' => 0, 'first_time' => PHP_INT_MAX, 'last_device' => null, 'syncs_total' => 0, 'cases_total' => 0];
-            $a['devices'][$l['device']] = max($a['devices'][$l['device']] ?? 0, (int) $l['last_time']);
+            $key = $identity($contacts[$l['username'] . "\0" . $l['device']] ?? null);
+            if ($key !== null) {
+                $identitiesByAccount[$l['username']][$key] = true;
+            }
+        }
+        foreach ($last as $l) {
+            $acc = $l['username'];
+            $dev = $l['device'];
+            $syncedAccounts[$acc] = true;
+            $info = $contacts[$acc . "\0" . $dev] ?? null;
+            $key = $identity($info);
+            if ($key === null) {
+                // No case sent from this device (receive only): the account's
+                // agent when the account belongs to a single agent.
+                $ids = array_keys($identitiesByAccount[$acc] ?? []);
+                $key = count($ids) === 1 ? $ids[0] : 'account:' . $acc;
+            }
+            $a = &$agents[$key];
+            $a ??= ['accounts' => [], 'devices' => [], 'dicts' => [], 'last_time' => 0, 'first_time' => PHP_INT_MAX,
+                    'last_device' => null, 'last_account' => $acc, 'info' => null, 'info_rev' => -1, 'pairs' => []];
+            $a['accounts'][$acc] = true;
+            $a['devices'][$dev] = max($a['devices'][$dev] ?? 0, (int) $l['last_time']);
+            $a['pairs'][$acc . "\0" . $dev] = true;
             $a['dicts'][(int) $l['dictionary_id']] = true;
             if ((int) $l['last_time'] >= $a['last_time']) {
                 $a['last_time'] = (int) $l['last_time'];
-                $a['last_device'] = $l['device'];
+                $a['last_device'] = $dev;
+                $a['last_account'] = $acc;
             }
             $a['first_time'] = min($a['first_time'], (int) $l['first_time']);
-            $a['syncs_total'] += (int) $l['syncs'];
-            $a['cases_total'] += (int) $l['cases'];
+            if ($info !== null && (int) $info['revision'] > $a['info_rev']) {
+                $a['info'] = $info;
+                $a['info_rev'] = (int) $info['revision'];
+            }
             unset($a);
         }
+        // Accounts without any sync: listed for the tracked roles only.
         if ($withNever) {
-            foreach ($users as $name => $u) {
-                if (!isset($agents[$name]) && isset($tracked[(int) $u['role']])) {
-                    $agents[$name] = null;
+            foreach ($users as $acc => $u) {
+                if (!isset($syncedAccounts[$acc]) && isset($tracked[(int) $u['role']])) {
+                    $agents['account:' . $acc] = null;
                 }
             }
         }
         $rows = [];
-        foreach ($agents as $name => $a) {
-            $u = $users[$name] ?? null;
-            if ($u !== null && !isset($tracked[(int) $u['role']])) {
-                continue; // administrators and other untracked roles
-            }
+        foreach ($agents as $key => $a) {
+            $isDeclared = str_starts_with($key, 'agent:');
+            $accounts = $a !== null ? array_keys($a['accounts']) : [substr($key, 8)];
+            $mainAccount = $a['last_account'] ?? $accounts[0];
+            $u = $users[$mainAccount] ?? null;
             $syncs = 0;
             $cases = 0;
-            $declared = null;
-            $declaredNames = [];
             $devices = [];
             if ($a !== null) {
-                arsort($a['devices']);
-                foreach ($a['devices'] as $dev => $t) {
-                    [$s, $c] = $period[$name . "\0" . $dev] ?? [0, 0];
+                foreach (array_keys($a['pairs']) as $pair) {
+                    [$s, $c] = $period[$pair] ?? [0, 0];
                     $syncs += $s;
                     $cases += $c;
-                    $info = $contacts[$name . "\0" . $dev] ?? null;
-                    if ($info !== null) {
-                        $declared ??= $info;
-                        $id = mb_strtolower(trim(($info['code'] ?? '') . '|' . ($info['name'] ?? '')));
-                        if ($id !== '|') {
-                            $declaredNames[$id] = true;
-                        }
-                    }
+                }
+                arsort($a['devices']);
+                foreach ($a['devices'] as $dev => $t) {
                     $devices[] = ['id' => $dev, 'label' => $labels[$dev] ?? null, 'last_time' => $t];
                 }
             }
+            $info = $a['info'] ?? null;
+            // Several agents declared behind one account: the account is shared.
+            $sharedWith = 0;
+            foreach ($accounts as $acc) {
+                $sharedWith = max($sharedWith, count($identitiesByAccount[$acc] ?? []));
+            }
+            $accountShared = $sharedWith > 1;
             $lastTime = $a['last_time'] ?? null;
-            $status = self::statusOf($lastTime, $now, $settings);
+            if ($isDeclared) {
+                $fullName = $info['name'] ?? null;
+                $fullName = ($fullName !== null && $fullName !== '') ? $fullName : 'Agent ' . ($info['code'] ?? '');
+                // The account's own phone only when the account is this agent's alone.
+                $phone = $info['phone'] ?? null;
+                if (($phone === null || $phone === '') && !$accountShared && count($accounts) === 1) {
+                    $phone = $u['phone'] ?? null;
+                }
+                $email = !$accountShared && count($accounts) === 1 ? ($u['email'] ?? null) : null;
+            } else {
+                $fullName = self::fullName($u);
+                $phone = $u['phone'] ?? null;
+                $email = $u['email'] ?? null;
+            }
             $row = [
-                'username' => $name,
-                'full_name' => self::fullName($u),
-                'phone' => $u['phone'] ?? null,
-                'email' => $u['email'] ?? null,
+                'key' => $key,
+                'declared_agent' => $isDeclared,
+                'username' => implode(', ', $accounts),
+                'accounts' => $accounts,
+                'full_name' => $fullName,
+                'phone' => $phone,
+                'email' => $email,
                 'role_id' => $u !== null ? (int) $u['role'] : null,
                 'role' => $u['role_name'] ?? null,
-                'account_missing' => $u === null,
-                'status' => $status,
+                'account_missing' => !$isDeclared && $u === null,
+                'status' => self::statusOf($lastTime, $now, $settings),
                 'last_time' => $lastTime,
                 'first_time' => $a !== null ? $a['first_time'] : null,
                 'last_device' => $a['last_device'] ?? null,
@@ -1059,13 +1145,13 @@ class SyncActivityService {
                 'dictionaries' => $a !== null ? array_values(array_map(fn($id) => $dicts[$id]['label'] ?? ('#' . $id), array_keys($a['dicts']))) : [],
                 'syncs' => $syncs,
                 'cases' => $cases,
-                'syncs_total' => $a['syncs_total'] ?? 0,
-                'declared' => $declared !== null ? ['code' => $declared['code'], 'name' => $declared['name'], 'phone' => $declared['phone'], 'supervisor' => $declared['supervisor']] : null,
-                'shared_account' => count($declaredNames) > 1,
+                'declared' => $info !== null ? ['code' => $info['code'], 'name' => $info['name'], 'phone' => $info['phone'], 'supervisor' => $info['supervisor']] : null,
+                'shared_account' => $accountShared,
+                'shared_with' => $sharedWith,
             ];
             $row['search'] = mb_strtolower(implode(' ', array_filter([
-                $name, $row['full_name'], $row['phone'], $row['email'], $row['role'],
-                $declared['code'] ?? null, $declared['name'] ?? null, $declared['phone'] ?? null, $declared['supervisor'] ?? null,
+                $row['username'], $row['full_name'], $row['phone'], $row['email'], $row['role'], self::fullName($u),
+                $info['code'] ?? null, $info['name'] ?? null, $info['phone'] ?? null, $info['supervisor'] ?? null,
                 implode(' ', array_column($devices, 'id')), implode(' ', array_filter(array_column($devices, 'label'))),
                 implode(' ', $row['dictionaries']),
             ])));
@@ -1088,20 +1174,8 @@ class SyncActivityService {
             $d['first_time'] = min($d['first_time'], (int) $l['first_time']);
             unset($d);
         }
-        $tracked = array_flip($settings['tracked_roles']);
         $rows = [];
         foreach ($devices as $dev => $d) {
-            // Skip devices used only by administrators and other untracked roles.
-            $relevant = false;
-            foreach (array_keys($d['users']) as $u) {
-                if (!isset($users[$u]) || isset($tracked[(int) $users[$u]['role']])) {
-                    $relevant = true;
-                    break;
-                }
-            }
-            if (!$relevant) {
-                continue;
-            }
             arsort($d['users']);
             $syncs = 0;
             $cases = 0;

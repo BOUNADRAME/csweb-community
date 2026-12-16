@@ -29,6 +29,28 @@ _Nothing yet._
 
 ---
 
+## [8.1.26] - 2026-12-16 (branch `8.1.x`)
+
+### Fixed
+
+- **Sync Activity showed almost no agent on servers where tablets connect with
+  a shared or administrator account.** Every account that synchronized is now
+  listed, whatever its role; the tracked roles only decide which accounts
+  without any sync are listed as "never synced".
+- **Agents are the people declared in the questionnaire.** When cases declare
+  the agent (code or name), the Agents tab shows one row per agent, even when
+  every tablet uses the same CSWeb account (for example one "cspro" account);
+  the account is shown under the name, marked "account shared by N agents".
+  Without a declaration, the row stays the CSWeb account.
+- Agent variable detection: login dictionaries (`USER_LOGIN`, `USER_NAME`,
+  `USER_PHONE`, `USER_NAME_CE`…) are recognised; passwords, counts
+  (`NBRE_ENQ`), types, dates, places, e-mail and other people (trainer,
+  household head, respondent) are never taken for the agent.
+- Settings panel: "Could not read this dictionary" now shows the reason;
+  labels or values saved in another encoding no longer break the answer.
+
+---
+
 ## [8.1.25] - 2026-12-16 (branch `8.1.x`)
 
 ### Added
