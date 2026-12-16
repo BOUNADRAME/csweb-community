@@ -152,7 +152,7 @@
                         <select class="form-control form-control-sm" id="s-silent-u"><option value="1">minutes</option><option value="60">hours</option><option value="1440">days</option></select>
                     </div>
                     <h6 class="font-weight-bold">Tracked roles</h6>
-                    <p class="sa-muted mb-1">Accounts of these roles are listed, and counted as "never synced" when they have no sync. Administrators are not tracked by default.</p>
+                    <p class="sa-muted mb-1">Accounts that synchronized are always listed, whatever their role. Accounts of the roles checked here are also listed as "never synced" when they have no sync. Administrators are not tracked by default.</p>
                     <div id="s-roles" class="mb-2"></div>
                     <div class="text-right mb-3"><button type="button" class="btn btn-primary btn-sm" id="s-save">Save thresholds and roles</button></div>
                     <hr>
@@ -251,10 +251,14 @@
             function rowHtml(view, r, now) {
                 if (view === "agents") {
                     var name = r.full_name ? esc(r.full_name) : (r.username ? esc(r.username) : '<i class="sa-muted">unknown account</i>');
-                    var who = '<span class="sa-link" data-filter-user="' + esc(r.username) + '" title="Show its synchronizations">' + name + '</span>' +
-                        '<div class="sa-muted">' + esc(r.username || "") + (r.role ? " · " + esc(r.role) : "") +
+                    // Declared agents of a shared account: the journal of their device.
+                    var filt = r.declared_agent && (r.shared_account || (r.accounts || []).length > 1)
+                        ? 'data-filter-device="' + esc(r.last_device || "") + '"' : 'data-filter-user="' + esc((r.accounts || [r.username])[0] || "") + '"';
+                    var who = '<span class="sa-link" ' + filt + ' title="Show the synchronizations">' + name + '</span>' +
+                        '<div class="sa-muted">' + (r.declared_agent ? '<i class="fas fa-clipboard-list" title="Agent declared in the questionnaire"></i> account ' : "") +
+                        esc(r.username || "") + (r.role ? " · " + esc(r.role) : "") +
                         (r.account_missing && r.username ? ' · <span class="sa-warn">no CSWeb account</span>' : "") + '</div>' +
-                        (r.shared_account ? '<div class="sa-warn" title="The last cases of this account declare different agents"><i class="fas fa-exclamation-triangle"></i> account used by several agents?</div>' : "");
+                        (r.shared_account ? '<div class="sa-muted" title="Several agents declared in the questionnaire use this account"><i class="fas fa-users"></i> account shared by ' + r.shared_with + ' agents</div>' : "");
                     var contact = (r.phone ? '<i class="fas fa-phone sa-muted"></i> ' + esc(r.phone) : "") +
                         (r.email ? '<div class="sa-muted">' + esc(r.email) + '</div>' : "") + declared(r.declared);
                     var more = r.devices && r.devices.length > 1 ? '<div class="sa-muted">+' + (r.devices.length - 1) + ' other device(s)</div>' : "";
@@ -484,7 +488,7 @@
                     if (!this.value) { $("#s-fields").html('<span class="sa-muted">Choose a dictionary.</span>'); return; }
                     $("#s-fields").html('<span class="sa-muted">Reading the dictionary…</span>');
                     $.getJSON(URL_FIELDS, { dictionary: this.value }).done(renderFields)
-                        .fail(function () { $("#s-fields").html('<span class="text-danger">Could not read this dictionary.</span>'); });
+                        .fail(function (x) { $("#s-fields").html('<span class="text-danger">Could not read this dictionary' + (x.responseJSON && x.responseJSON.message ? ": " + esc(x.responseJSON.message) : " (HTTP " + x.status + ")") + '.</span>'); });
                 });
                 function postFields(body) {
                     $.ajax({ url: URL_FIELDS, method: "POST", contentType: "application/json", data: JSON.stringify(body), dataType: "json" })

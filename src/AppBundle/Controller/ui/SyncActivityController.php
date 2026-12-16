@@ -277,8 +277,15 @@ class SyncActivityController extends AbstractController implements TokenAuthenti
         return $b;
     }
 
+    /**
+     * JSON without the serializer, tolerant to invalid UTF-8 in case data
+     * (a label or a value saved in another encoding must not turn the answer
+     * into an HTTP 500).
+     */
     protected function json($data, int $status = 200, array $headers = [], array $context = []): \Symfony\Component\HttpFoundation\JsonResponse {
-        $response = parent::json($data, $status, $headers, $context);
+        $response = \Symfony\Component\HttpFoundation\JsonResponse::fromJsonString(
+            json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR),
+            $status, $headers);
         $response->headers->set('Cache-Control', 'no-store');
         return $response;
     }
