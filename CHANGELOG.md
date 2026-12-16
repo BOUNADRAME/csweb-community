@@ -23,6 +23,47 @@ _Nothing yet._
 
 ---
 
+## [8.0.19] - 2026-12-16 (branch `8.0.x`)
+
+### Added
+
+- **Sync Activity page** (menu Reports › Sync Activity): who synced, from which
+  device and when, read from the CSWeb synchronization history — no breakout
+  needed, so it works from the first synchronization, cPanel included.
+  - **Colour status** per agent and per device: green = up to date (last sync
+    under 24 h by default), orange = late, red = silent (3 days by default),
+    grey = account that never synced. Counters on top, clickable as filters.
+  - **Agents**, **Devices** and **Journal** tabs; search, filters (dictionary,
+    period, status, role, direction), sorting on every column, paging done on
+    the server, auto-refresh every minute.
+  - **Export CSV** (Excel, with the current filters) and **Print / PDF** (print
+    layout with the filters and counters).
+  - **Agent contact**: name and phone of the CSWeb account, plus the agent
+    code, name, phone and supervisor read from the **questionnaire**: CSWeb
+    finds these variables in each dictionary on its own, whatever their names
+    (names and labels in French, English, Portuguese, Spanish; value sets;
+    recent values), and reads them from the last case sent by each device. An
+    account used by several agents and a device shared by several accounts are
+    flagged.
+  - **Settings in the page** (Settings permission), stored in the database, no
+    environment variable: late / silent thresholds in minutes, hours or days,
+    tracked roles (administrators are not tracked by default), the
+    dictionary variables to use, a readable name per device.
+- Breakout Health: an **Agents** strip (up to date / late / silent / never
+  synced) linking to Sync Activity.
+
+### Changed
+
+- Sync Report: when no dictionary has breakout data, the page explains that the
+  report needs a breakout (MySQL / MariaDB) and links to Settings › Data and to
+  Sync Activity, instead of a red "add a configuration" message and an empty
+  menu entry.
+- Indexes added to `cspro_sync_history` (account, device and time), built online
+  by the scheduler, or by the page on small tables. They also speed up the "last
+  sync of this device" lookup CSWeb does at every synchronization.
+
+---
+
 ## [8.0.18] - 2026-12-10 (branch `8.0.x`)
 
 ### Fixed

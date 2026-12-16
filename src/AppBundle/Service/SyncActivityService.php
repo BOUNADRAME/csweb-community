@@ -1,0 +1,1236 @@
+<?php
+
+namespace AppBundle\Service;
+
+use AppBundle\CSPro\Dictionary\JsonDictionaryParser;
+use AppBundle\CSPro\Dictionary\Parser as DictionaryTextParser;
+use Psr\Log\LoggerInterface;
+
+/**
+ * Community layer: who synced, from which device, and when.
+ *
+ * CSWeb writes one row in cspro_sync_history for every synchronization of a
+ * dictionary (account, device, dictionary, direction, time) but never shows
+ * it. This service turns that history into a per-agent and per-device view
+ * for field supervision, without any dependency on the breakout.
+ *
+ * To stay fast on large surveys, the history is read incrementally: only the
+ * rows added since the previous pass (by revision, the primary key) are
+ * aggregated into two small tables:
+ *   - cspro_sync_activity_last : one row per account + device + dictionary
+ *     (first and last sync, totals);
+ *   - cspro_sync_activity_daily: the same per day, for the period counts.
+ * The pages read those tables only. The pass runs from the page (short time
+ * budget) and from the every-minute scheduler, under a MySQL named lock.
+ *
+ * Agent contact details come from the CSWeb account (cspro_users) and, when
+ * the questionnaire has them, from the dictionary: the variables holding the
+ * agent code, name, phone and supervisor are detected automatically (names,
+ * labels, value sets, sample values) and can be corrected in the page. Only
+ * the last case sent by each account + device is read.
+ *
+ * Settings (status thresholds, tracked roles, dictionary variables, device
+ * names) are kept in the database and edited in the page: no environment
+ * variable.
+ */
+class SyncActivityService {
+
+    public const STATUS_OK = 'ok';
+    public const STATUS_LATE = 'late';
+    public const STATUS_SILENT = 'silent';
+    public const STATUS_NEVER = 'never';
+
+    public const DEFAULT_LATE_MINUTES = 1440;     // 24 h
+    public const DEFAULT_SILENT_MINUTES = 4320;   // 3 days
+    public const ROLE_ADMINISTRATOR = 2;
+
+    public const FIELD_ROLES = ['code', 'name', 'phone', 'supervisor'];
+
+    private const T_SETTINGS = 'cspro_sync_activity_settings';
+    private const T_LAST = 'cspro_sync_activity_last';
+    private const T_DAILY = 'cspro_sync_activity_daily';
+    private const T_CONTACTS = 'cspro_sync_activity_contacts';
+    private const T_DEVICES = 'cspro_sync_activity_devices';
+    private const LOCK = 'csweb_sync_activity';
+    private const BATCH = 10000;
+    private const SAMPLE_CASES = 20;
+    /** History tables this size or smaller get their indexes from the page itself. */
+    private const INLINE_INDEX_MAX_ROWS = 300000;
+
+    private static bool $tablesReady = false;
+    private static ?bool $indexesReady = null;
+    private ?array $dictionaries = null;
+    private array $dictCache = [];
+    private ?array $settingsCache = null;
+
+    public function __construct(private PdoHelper $pdo, private LoggerInterface $logger) {
+    }
+
+    // ------------------------------------------------------------------ setup
+
+    public function ensureTables(): bool {
+        if (self::$tablesReady) {
+            return true;
+        }
+        $opts = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
+        try {
+            $this->pdo->exec("CREATE TABLE IF NOT EXISTS `" . self::T_SETTINGS . "` (
+                `name`  varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL,
+                `value` mediumtext COLLATE utf8mb4_unicode_ci NOT NULL,
+                PRIMARY KEY (`name`)) $opts");
+            $this->pdo->exec("CREATE TABLE IF NOT EXISTS `" . self::T_LAST . "` (
+                `username`          varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL,
+                `device`            varchar(64)  COLLATE utf8mb4_unicode_ci NOT NULL,
+                `dictionary_id`     int unsigned NOT NULL,
+                `first_time`        int unsigned NOT NULL,
+                `last_time`         int unsigned NOT NULL,
+                `last_revision`     int unsigned NOT NULL,
+                `last_put_revision` int unsigned NOT NULL DEFAULT 0,
+                `syncs`             int unsigned NOT NULL DEFAULT 0,
+                `cases`             int unsigned NOT NULL DEFAULT 0,
+                PRIMARY KEY (`username`, `device`, `dictionary_id`),
+                KEY `device` (`device`),
+                KEY `last_time` (`last_time`)) $opts");
+            $this->pdo->exec("CREATE TABLE IF NOT EXISTS `" . self::T_DAILY . "` (
+                `day`           date NOT NULL,
+                `username`      varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL,
+                `device`        varchar(64)  COLLATE utf8mb4_unicode_ci NOT NULL,
+                `dictionary_id` int unsigned NOT NULL,
+                `syncs`         int unsigned NOT NULL DEFAULT 0,
+                `cases`         int unsigned NOT NULL DEFAULT 0,
+                PRIMARY KEY (`day`, `username`, `device`, `dictionary_id`)) $opts");
+            $this->pdo->exec("CREATE TABLE IF NOT EXISTS `" . self::T_CONTACTS . "` (
+                `username`      varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL,
+                `device`        varchar(64)  COLLATE utf8mb4_unicode_ci NOT NULL,
+                `dictionary_id` int unsigned NOT NULL,
+                `revision`      int unsigned NOT NULL,
+                `code`          varchar(255) COLLATE utf8mb4_unicode_ci NULL,
+                `name`          varchar(255) COLLATE utf8mb4_unicode_ci NULL,
+                `phone`         varchar(255) COLLATE utf8mb4_unicode_ci NULL,
+                `supervisor`    varchar(255) COLLATE utf8mb4_unicode_ci NULL,
+                PRIMARY KEY (`username`, `device`, `dictionary_id`)) $opts");
+            $this->pdo->exec("CREATE TABLE IF NOT EXISTS `" . self::T_DEVICES . "` (
+                `device`        varchar(64)  COLLATE utf8mb4_unicode_ci NOT NULL,
+                `label`         varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+                `modified_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                PRIMARY KEY (`device`)) $opts");
+            self::$tablesReady = true;
+        } catch (\Throwable $e) {
+            $this->logger->error('Sync activity tables unavailable: ' . $e->getMessage());
+        }
+        return self::$tablesReady;
+    }
+
+    /**
+     * Indexes on cspro_sync_history (account, device, time). They also speed
+     * up CSWeb's own "last sync of this device" lookup done at every sync.
+     * Built online (no lock on the synchronizations). From a page request
+     * they are only built on small tables; the scheduler builds them always.
+     *
+     * @return bool true when all indexes exist
+     */
+    public function ensureHistoryIndexes(bool $fromPage = true): bool {
+        if (self::$indexesReady === true) {
+            return true;
+        }
+        $wanted = [
+            'csweb_sh_user_time'   => '`username`, `created_time`',
+            'csweb_sh_device_time' => '`device`, `created_time`',
+            'csweb_sh_time'        => '`created_time`',
+        ];
+        try {
+            $have = $this->pdo->fetchCol(
+                "SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS
+                  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cspro_sync_history'");
+            $missing = array_diff_key($wanted, array_flip($have));
+            if (!$missing) {
+                return self::$indexesReady = true;
+            }
+            if ($fromPage) {
+                $rows = (int) $this->pdo->fetchValue(
+                    "SELECT TABLE_ROWS FROM information_schema.TABLES
+                      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cspro_sync_history'");
+                if ($rows > self::INLINE_INDEX_MAX_ROWS) {
+                    return false;
+                }
+            }
+            $parts = [];
+            foreach ($missing as $name => $cols) {
+                $parts[] = "ADD INDEX `$name` ($cols)";
+            }
+            $sql = 'ALTER TABLE `cspro_sync_history` ' . implode(', ', $parts);
+            try {
+                $this->pdo->exec($sql . ', ALGORITHM=INPLACE, LOCK=NONE');
+            } catch (\Throwable $e) {
+                // Older servers without online DDL options.
+                $this->pdo->exec($sql);
+            }
+            $this->logger->info('Sync activity: indexes added to cspro_sync_history: ' . implode(', ', array_keys($missing)));
+            return self::$indexesReady = true;
+        } catch (\Throwable $e) {
+            $this->logger->warning('Sync activity: could not add indexes to cspro_sync_history: ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    // --------------------------------------------------------------- settings
+
+    private function settingsAll(): array {
+        if ($this->settingsCache === null) {
+            $this->settingsCache = [];
+            foreach ($this->pdo->fetchAll('SELECT `name`, `value` FROM `' . self::T_SETTINGS . '`') as $row) {
+                $this->settingsCache[$row['name']] = json_decode($row['value'], true);
+            }
+        }
+        return $this->settingsCache;
+    }
+
+    private function getSetting(string $name, $default = null) {
+        $all = $this->settingsAll();
+        return array_key_exists($name, $all) && $all[$name] !== null ? $all[$name] : $default;
+    }
+
+    private function putSetting(string $name, $value): void {
+        $this->pdo->perform(
+            'INSERT INTO `' . self::T_SETTINGS . '` (`name`, `value`) VALUES (:n, :v)
+             ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)',
+            ['n' => $name, 'v' => json_encode($value, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
+        $this->settingsCache = null;
+    }
+
+    /** @return array{late_minutes:int, silent_minutes:int, tracked_roles:int[], tracked_roles_default:bool} */
+    public function getSettings(): array {
+        $this->ensureTables();
+        $t = $this->getSetting('thresholds', []);
+        $late = max(1, (int) ($t['late_minutes'] ?? self::DEFAULT_LATE_MINUTES));
+        $silent = max($late + 1, (int) ($t['silent_minutes'] ?? self::DEFAULT_SILENT_MINUTES));
+        $roles = $this->getSetting('tracked_roles');
+        $default = !is_array($roles);
+        if ($default) {
+            // Every role except the technical ones (Administrator, and
+            // Developer on 8.1): those accounts are not field agents.
+            $roles = [];
+            foreach ($this->pdo->fetchAll('SELECT `id`, `name` FROM `cspro_roles`') as $r) {
+                if ((int) $r['id'] !== self::ROLE_ADMINISTRATOR && !in_array(strtolower(trim((string) $r['name'])), ['administrator', 'developer'], true)) {
+                    $roles[] = (int) $r['id'];
+                }
+            }
+        }
+        return [
+            'late_minutes' => $late,
+            'silent_minutes' => $silent,
+            'tracked_roles' => array_map('intval', $roles),
+            'tracked_roles_default' => $default,
+        ];
+    }
+
+    public function saveSettings(int $lateMinutes, int $silentMinutes, ?array $trackedRoles): void {
+        $this->ensureTables();
+        if ($lateMinutes < 1 || $lateMinutes > 525600) {
+            throw new \InvalidArgumentException('"Late after" must be between 1 minute and 365 days.');
+        }
+        if ($silentMinutes <= $lateMinutes || $silentMinutes > 525600) {
+            throw new \InvalidArgumentException('"Silent after" must be longer than "Late after" (and at most 365 days).');
+        }
+        $this->putSetting('thresholds', ['late_minutes' => $lateMinutes, 'silent_minutes' => $silentMinutes]);
+        $this->putSetting('tracked_roles', $trackedRoles === null ? null : array_values(array_unique(array_map('intval', $trackedRoles))));
+    }
+
+    public function setDeviceLabel(string $device, string $label): void {
+        $this->ensureTables();
+        $device = trim($device);
+        $label = trim(preg_replace('/\s+/u', ' ', $label));
+        if ($device === '' || strlen($device) > 64) {
+            throw new \InvalidArgumentException('Invalid device.');
+        }
+        if (mb_strlen($label) > 255) {
+            throw new \InvalidArgumentException('The device name is limited to 255 characters.');
+        }
+        if ($label === '') {
+            $this->pdo->perform('DELETE FROM `' . self::T_DEVICES . '` WHERE `device` = :d', ['d' => $device]);
+        } else {
+            $this->pdo->perform('INSERT INTO `' . self::T_DEVICES . '` (`device`, `label`) VALUES (:d, :l)
+                                 ON DUPLICATE KEY UPDATE `label` = VALUES(`label`)', ['d' => $device, 'l' => $label]);
+        }
+    }
+
+    // ----------------------------------------------------------- dictionaries
+
+    /** @return array<int, array{id:int, name:string, label:string}> */
+    public function dictionaries(): array {
+        if ($this->dictionaries === null) {
+            // 8.0 names the column dictionary_name, 8.1 names it name.
+            $col = $this->pdo->fetchValue("SELECT COLUMN_NAME FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cspro_dictionaries'
+                  AND COLUMN_NAME IN ('dictionary_name', 'name') ORDER BY COLUMN_NAME = 'dictionary_name' DESC LIMIT 1") ?: 'dictionary_name';
+            $this->dictionaries = [];
+            foreach ($this->pdo->fetchAll("SELECT `id`, `$col` AS name, `dictionary_label` AS label FROM `cspro_dictionaries` ORDER BY `dictionary_label`") as $r) {
+                $this->dictionaries[(int) $r['id']] = ['id' => (int) $r['id'], 'name' => (string) $r['name'], 'label' => (string) $r['label']];
+            }
+        }
+        return $this->dictionaries;
+    }
+
+    private function dictTable(int $dictId): ?string {
+        $name = $this->dictionaries()[$dictId]['name'] ?? null;
+        return ($name !== null && preg_match('/^[A-Za-z0-9_]+$/', $name)) ? $name : null;
+    }
+
+    /** Parsed dictionary and a hash of its definition (null when unreadable). */
+    private function loadDictionary(int $dictId): ?array {
+        if (array_key_exists($dictId, $this->dictCache)) {
+            return $this->dictCache[$dictId];
+        }
+        $this->dictCache[$dictId] = null;
+        try {
+            $text = $this->pdo->fetchValue('SELECT `dictionary_full_content` FROM `cspro_dictionaries` WHERE `id` = :id', ['id' => $dictId]);
+            if (is_string($text) && $text !== '') {
+                $parser = JsonDictionaryParser::isValidJSON($text) ? new JsonDictionaryParser() : new DictionaryTextParser();
+                $this->dictCache[$dictId] = ['dict' => $parser->parseDictionary($text), 'hash' => md5($text)];
+            }
+        } catch (\Throwable $e) {
+            $this->logger->warning("Sync activity: dictionary $dictId could not be read: " . $e->getMessage());
+        }
+        return $this->dictCache[$dictId];
+    }
+
+    // ---------------------------------------------------- incremental refresh
+
+    /**
+     * Aggregates the synchronizations added since the previous pass, then
+     * reads the agent details of the accounts and devices that sent cases.
+     *
+     * @return array{caught_up:bool, pending:int, busy:bool}
+     */
+    public function refresh(float $budgetSeconds = 2.0): array {
+        $started = microtime(true);
+        $state = ['caught_up' => true, 'pending' => 0, 'busy' => false];
+        if (!$this->ensureTables()) {
+            return $state;
+        }
+        if ((int) $this->pdo->fetchValue("SELECT GET_LOCK('" . self::LOCK . "', 0)") !== 1) {
+            $state['busy'] = true;
+            $state['pending'] = $this->pendingRows();
+            $state['caught_up'] = $state['pending'] === 0;
+            return $state;
+        }
+        try {
+            $last = (int) $this->getSetting('last_revision', 0);
+            $max = (int) $this->pdo->fetchValue('SELECT COALESCE(MAX(`revision`), 0) FROM `cspro_sync_history`');
+            if ($max < $last) {
+                // History emptied or restored from an older backup: start over.
+                $this->resetAggregates();
+                $last = 0;
+            }
+            while ($last < $max && (microtime(true) - $started) < $budgetSeconds) {
+                $last = $this->aggregateBatch($last);
+            }
+            if ((microtime(true) - $started) < $budgetSeconds) {
+                // Agent details are secondary: at most half of the time budget.
+                $this->refreshContacts(microtime(true), max(0.2, ($budgetSeconds - (microtime(true) - $started)) / 2));
+            }
+            $state['pending'] = $max > $last ? (int) $this->pdo->fetchValue(
+                'SELECT COUNT(*) FROM `cspro_sync_history` WHERE `revision` > :r', ['r' => $last]) : 0;
+            $state['caught_up'] = $state['pending'] === 0;
+        } catch (\Throwable $e) {
+            $this->logger->error('Sync activity refresh failed: ' . $e->getMessage(), ['context' => (string) $e]);
+        } finally {
+            $this->pdo->fetchValue("SELECT RELEASE_LOCK('" . self::LOCK . "')");
+        }
+        return $state;
+    }
+
+    private function pendingRows(): int {
+        $last = (int) $this->getSetting('last_revision', 0);
+        return (int) $this->pdo->fetchValue('SELECT COUNT(*) FROM `cspro_sync_history` WHERE `revision` > :r', ['r' => $last]);
+    }
+
+    private function resetAggregates(): void {
+        foreach ([self::T_LAST, self::T_DAILY, self::T_CONTACTS] as $t) {
+            $this->pdo->exec("DELETE FROM `$t`");
+        }
+        $this->putSetting('last_revision', 0);
+    }
+
+    /** Aggregates up to BATCH history rows after $after; returns the new position. */
+    private function aggregateBatch(int $after): int {
+        $rows = $this->pdo->fetchAll(
+            'SELECT `revision`, COALESCE(`username`, \'\') AS username, `device`, `dictionary_id`, `direction`,
+                    UNIX_TIMESTAMP(`created_time`) AS ts, DATE(`created_time`) AS day
+               FROM `cspro_sync_history` WHERE `revision` > :r ORDER BY `revision` LIMIT ' . self::BATCH,
+            ['r' => $after]);
+        if (!$rows) {
+            return $after;
+        }
+        $newLast = (int) end($rows)['revision'];
+
+        // Cases written by each synchronization: a case keeps the revision of
+        // the synchronization that sent it last.
+        $byDict = [];
+        foreach ($rows as $r) {
+            $d = (int) $r['dictionary_id'];
+            $rev = (int) $r['revision'];
+            $byDict[$d] = [min($byDict[$d][0] ?? PHP_INT_MAX, $rev), max($byDict[$d][1] ?? 0, $rev)];
+        }
+        $cases = [];
+        foreach ($byDict as $d => [$lo, $hi]) {
+            $table = $this->dictTable($d);
+            if ($table === null) {
+                continue;
+            }
+            try {
+                foreach ($this->pdo->fetchAll("SELECT `revision`, COUNT(*) AS n FROM `$table`
+                        WHERE `revision` BETWEEN :lo AND :hi GROUP BY `revision`", ['lo' => $lo, 'hi' => $hi]) as $c) {
+                    $cases[(int) $c['revision']] = (int) $c['n'];
+                }
+            } catch (\Throwable $e) {
+                // Dictionary table missing: no case counts for it.
+            }
+        }
+
+        $last = [];
+        $daily = [];
+        foreach ($rows as $r) {
+            $rev = (int) $r['revision'];
+            $n = $cases[$rev] ?? 0;
+            $ts = (int) $r['ts'];
+            $k = $r['username'] . "\0" . $r['device'] . "\0" . $r['dictionary_id'];
+            if (!isset($last[$k])) {
+                $last[$k] = [$r['username'], $r['device'], (int) $r['dictionary_id'], $ts, $ts, $rev, 0, 0, 0];
+            }
+            $l = &$last[$k];
+            $l[3] = min($l[3], $ts);
+            $l[4] = max($l[4], $ts);
+            $l[5] = max($l[5], $rev);
+            if ($n > 0) {
+                $l[6] = max($l[6], $rev);
+            }
+            $l[7]++;
+            $l[8] += $n;
+            unset($l);
+            $dk = $r['day'] . "\0" . $k;
+            $daily[$dk] ??= [$r['day'], $r['username'], $r['device'], (int) $r['dictionary_id'], 0, 0];
+            $daily[$dk][4]++;
+            $daily[$dk][5] += $n;
+        }
+
+        $this->pdo->beginTransaction();
+        try {
+            foreach (array_chunk(array_values($last), 500) as $chunk) {
+                $this->pdo->perform('INSERT INTO `' . self::T_LAST . '`
+                    (`username`, `device`, `dictionary_id`, `first_time`, `last_time`, `last_revision`, `last_put_revision`, `syncs`, `cases`)
+                    VALUES ' . implode(',', array_fill(0, count($chunk), '(?,?,?,?,?,?,?,?,?)')) . '
+                    ON DUPLICATE KEY UPDATE
+                      `first_time` = LEAST(`first_time`, VALUES(`first_time`)),
+                      `last_time` = GREATEST(`last_time`, VALUES(`last_time`)),
+                      `last_revision` = GREATEST(`last_revision`, VALUES(`last_revision`)),
+                      `last_put_revision` = GREATEST(`last_put_revision`, VALUES(`last_put_revision`)),
+                      `syncs` = `syncs` + VALUES(`syncs`),
+                      `cases` = `cases` + VALUES(`cases`)', array_merge(...$chunk));
+            }
+            foreach (array_chunk(array_values($daily), 500) as $chunk) {
+                $this->pdo->perform('INSERT INTO `' . self::T_DAILY . '`
+                    (`day`, `username`, `device`, `dictionary_id`, `syncs`, `cases`)
+                    VALUES ' . implode(',', array_fill(0, count($chunk), '(?,?,?,?,?,?)')) . '
+                    ON DUPLICATE KEY UPDATE `syncs` = `syncs` + VALUES(`syncs`), `cases` = `cases` + VALUES(`cases`)',
+                    array_merge(...$chunk));
+            }
+            $this->pdo->perform('INSERT INTO `' . self::T_SETTINGS . '` (`name`, `value`) VALUES (\'last_revision\', :v)
+                ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)', ['v' => (string) $newLast]);
+            $this->pdo->commit();
+        } catch (\Throwable $e) {
+            $this->pdo->rollBack();
+            throw $e;
+        }
+        $this->settingsCache = null;
+        return $newLast;
+    }
+
+    /** Reads the agent details of the last case sent by each account + device. */
+    private function refreshContacts(float $started, float $budget): void {
+        $mappings = [];
+        $todo = $this->pdo->fetchAll('SELECT l.`username`, l.`device`, l.`dictionary_id`, l.`last_put_revision`
+              FROM `' . self::T_LAST . '` l
+              LEFT JOIN `' . self::T_CONTACTS . '` c
+                ON c.`username` = l.`username` AND c.`device` = l.`device` AND c.`dictionary_id` = l.`dictionary_id`
+             WHERE l.`last_put_revision` > 0 AND (c.`revision` IS NULL OR c.`revision` < l.`last_put_revision`)
+             ORDER BY l.`last_time` DESC LIMIT 2000');
+        foreach ($todo as $row) {
+            if ((microtime(true) - $started) >= $budget) {
+                return;
+            }
+            $dictId = (int) $row['dictionary_id'];
+            $mappings[$dictId] ??= $this->effectiveFields($dictId);
+            $values = ['code' => null, 'name' => null, 'phone' => null, 'supervisor' => null];
+            $fields = $mappings[$dictId]['fields'] ?? [];
+            if (array_filter($fields)) {
+                $case = $this->readCaseAtRevision($dictId, (int) $row['last_put_revision']);
+                if ($case !== null) {
+                    $values = $this->extractAgentValues($dictId, $case, $fields);
+                }
+            }
+            $this->pdo->perform('INSERT INTO `' . self::T_CONTACTS . '`
+                (`username`, `device`, `dictionary_id`, `revision`, `code`, `name`, `phone`, `supervisor`)
+                VALUES (:u, :d, :i, :r, :code, :name, :phone, :sup)
+                ON DUPLICATE KEY UPDATE `revision` = VALUES(`revision`), `code` = VALUES(`code`), `name` = VALUES(`name`),
+                                        `phone` = VALUES(`phone`), `supervisor` = VALUES(`supervisor`)', [
+                'u' => $row['username'], 'd' => $row['device'], 'i' => $dictId, 'r' => (int) $row['last_put_revision'],
+                'code' => $this->clip($values['code']), 'name' => $this->clip($values['name']),
+                'phone' => $this->clip($values['phone']), 'sup' => $this->clip($values['supervisor']),
+            ]);
+        }
+    }
+
+    private function clip($v): ?string {
+        if ($v === null) {
+            return null;
+        }
+        $v = trim((string) $v);
+        return $v === '' ? null : mb_substr($v, 0, 255);
+    }
+
+    /** Decoded JSON questionnaire of one case written at $revision, or null. */
+    private function readCaseAtRevision(int $dictId, int $revision): ?array {
+        $table = $this->dictTable($dictId);
+        if ($table === null) {
+            return null;
+        }
+        try {
+            $blob = $this->pdo->fetchValue("SELECT `questionnaire` FROM `$table` WHERE `revision` = :r AND `deleted` = 0 LIMIT 1", ['r' => $revision]);
+            return $blob === false || $blob === null ? null : $this->decodeQuestionnaire($blob);
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    private function decodeQuestionnaire($blob): ?array {
+        $text = @gzuncompress(substr((string) $blob, 4));
+        if ($text === false) {
+            return null;
+        }
+        $json = json_decode($text, true);
+        return is_array($json) ? $json : null;
+    }
+
+    /** @return array[] decoded questionnaires of the latest cases of a dictionary */
+    private function sampleCases(int $dictId, int $n = self::SAMPLE_CASES): array {
+        $table = $this->dictTable($dictId);
+        if ($table === null) {
+            return [];
+        }
+        try {
+            $out = [];
+            foreach ($this->pdo->fetchCol("SELECT `questionnaire` FROM `$table` WHERE `deleted` = 0 ORDER BY `revision` DESC LIMIT " . (int) $n) as $blob) {
+                $q = $this->decodeQuestionnaire($blob);
+                if ($q !== null) {
+                    $out[] = $q;
+                }
+            }
+            return $out;
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
+    // ------------------------------------------------- agent variable mapping
+
+    /**
+     * Items that can identify the agent: id items and items of records that
+     * occur once per case, not repeated. Keyed by upper-case item name.
+     *
+     * @return array<string, array{item:object, record:?string, id:bool, label:string, position:int}>
+     */
+    private function candidateItems(object $dict): array {
+        $out = [];
+        $levels = $dict->getLevels();
+        if (!$levels) {
+            return $out;
+        }
+        $level = $levels[0];
+        $pos = 0;
+        foreach ($level->getIdItems() ?? [] as $item) {
+            $out[strtoupper($item->getName())] = ['item' => $item, 'record' => null, 'id' => true, 'label' => (string) $item->getLabel(), 'position' => $pos++];
+        }
+        foreach ($level->getRecords() ?? [] as $record) {
+            if ((int) $record->getMaxRecords() !== 1) {
+                continue;
+            }
+            foreach ($record->getItems() ?? [] as $item) {
+                if ((int) $item->getOccurrences() > 1) {
+                    continue;
+                }
+                $out[strtoupper($item->getName())] ??= ['item' => $item, 'record' => strtoupper($record->getName()), 'id' => false, 'label' => (string) $item->getLabel(), 'position' => $pos++];
+            }
+        }
+        return $out;
+    }
+
+    private static function norm(string $s): string {
+        $s = mb_strtoupper($s, 'UTF-8');
+        $s = strtr($s, ['É' => 'E', 'È' => 'E', 'Ê' => 'E', 'Ë' => 'E', 'À' => 'A', 'Â' => 'A', 'Ä' => 'A', 'Î' => 'I', 'Ï' => 'I',
+            'Ô' => 'O', 'Ö' => 'O', 'Ù' => 'U', 'Û' => 'U', 'Ü' => 'U', 'Ç' => 'C', 'Ã' => 'A', 'Õ' => 'O', 'Á' => 'A', 'Í' => 'I', 'Ó' => 'O', 'Ú' => 'U']);
+        return preg_replace('/[^A-Z0-9]+/', ' ', $s);
+    }
+
+    /** Words of an item name (ENQ_NOM2 → ENQ NOM) and of its label. */
+    private static function tokens(string $name, string $label): array {
+        $n = self::norm(preg_replace('/([a-z])([A-Z])/', '$1 $2', $name));
+        $n = preg_replace('/(\d+)/', ' ', $n);
+        $words = array_filter(explode(' ', $n . ' ' . self::norm($label)));
+        return array_values(array_unique($words));
+    }
+
+    private const W_AGENT = ['ENQ', 'ENQUETEUR', 'ENQUETEURS', 'ENQUETRICE', 'AGENT', 'AGT', 'AR', 'RECENSEUR', 'RECENSEURS', 'RECENSEMENT_AGENT',
+        'INTERVIEWER', 'INTERV', 'INTVW', 'ENUMERATOR', 'ENUM', 'OPERATEUR', 'OPERATOR', 'COLLECTEUR', 'ENTREVISTADOR', 'ENTREVISTADORA',
+        'RECENSEADOR', 'INQUIRIDOR', 'ENCUESTADOR', 'INT', 'ENQR', 'EMPADRONADOR'];
+    private const W_SUPERVISOR = ['SUP', 'SUPERV', 'SUPERVISEUR', 'SUPERVISEURE', 'SUPERVISOR', 'SUPERVISORA', 'CHEF', 'CE', 'CONTROLEUR',
+        'CONTROLLER', 'CONTROLADOR', 'TEAMLEADER', 'TL', 'LEADER', 'CHEFEQUIPE'];
+    private const W_NAME = ['NOM', 'NAME', 'NOME', 'NOMBRE', 'PRENOM', 'PRENOMS'];
+    private const W_CODE = ['CODE', 'COD', 'CODIGO', 'ID', 'IDENT', 'IDENTIFIANT', 'NUM', 'NUMERO', 'NO', 'MATRICULE', 'N'];
+    private const W_PHONE = ['TEL', 'TELEPHONE', 'TELEFONE', 'TELEFONO', 'PHONE', 'PORTABLE', 'CELL', 'CELLULAR', 'MOBILE', 'GSM', 'CONTACT', 'CEL'];
+
+    private static function has(array $tokens, array $words): bool {
+        return (bool) array_intersect($tokens, $words);
+    }
+
+    /** Label phrases that name the agent even when no single word does. */
+    private static function labelMentionsAgent(string $label): bool {
+        $l = self::norm($label);
+        return (bool) preg_match('/\b(AGENT RECENSEUR|AGENT ENQUETEUR|NOM DE L ENQUETEUR|CODE ENQUETEUR|INTERVIEWER|ENUMERATOR)\b/', $l);
+    }
+
+    private static function labelMentionsSupervisor(string $label): bool {
+        return (bool) preg_match('/\b(CHEF D EQUIPE|CHEF EQUIPE|TEAM LEADER|SUPERVIS)/', self::norm($label));
+    }
+
+    /** Value of an item in a decoded questionnaire (case-insensitive keys). */
+    private static function valueIn(array $case, array $cand): ?string {
+        $name = strtoupper($cand['item']->getName());
+        $scope = $cand['record'] === null ? ($case['id'] ?? $case['ID'] ?? null) : self::ci($case, $cand['record']);
+        if (!is_array($scope)) {
+            return null;
+        }
+        if (array_is_list($scope)) {
+            $scope = $scope[0] ?? null;
+            if (!is_array($scope)) {
+                return null;
+            }
+        }
+        $v = self::ci($scope, $name);
+        if (is_array($v)) {
+            $v = $v[0] ?? null;
+        }
+        if ($v === null || is_array($v)) {
+            return null;
+        }
+        $v = trim((string) $v);
+        return $v === '' ? null : $v;
+    }
+
+    private static function ci(array $a, string $key) {
+        if (array_key_exists($key, $a)) {
+            return $a[$key];
+        }
+        foreach ($a as $k => $v) {
+            if (is_string($k) && strcasecmp($k, $key) === 0) {
+                return $v;
+            }
+        }
+        return null;
+    }
+
+    /** Label of $value in the item's value set, if any. */
+    private static function valueLabel(object $item, string $value): ?string {
+        foreach ($item->getValueSets() ?? [] as $vs) {
+            foreach ($vs->getValues() ?? [] as $val) {
+                foreach ($val->getValuePairs() ?? [] as $pair) {
+                    $from = trim((string) $pair->getFrom());
+                    $to = trim((string) $pair->getTo());
+                    if ($from === '') {
+                        continue;
+                    }
+                    $match = $to === '' ? ($from === $value || (is_numeric($from) && is_numeric($value) && (float) $from === (float) $value))
+                        : (is_numeric($value) && (float) $value >= (float) $from && (float) $value <= (float) $to);
+                    if ($match) {
+                        $label = trim((string) $val->getLabel());
+                        return $label === '' ? null : $label;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Number of values of the item's first value set that carry a label. */
+    private static function labelledValues(object $item): int {
+        $sets = $item->getValueSets() ?? [];
+        if (!$sets) {
+            return 0;
+        }
+        $n = 0;
+        foreach (reset($sets)->getValues() ?? [] as $val) {
+            if (trim((string) $val->getLabel()) !== '' && !$val->getSpecial()) {
+                $n++;
+            }
+        }
+        return $n;
+    }
+
+    /**
+     * Automatic detection: scores each candidate item for each role from its
+     * name, label, place in the dictionary, value set and sample values.
+     *
+     * @return array<string, array{item:?string, score:int, reason:string}>
+     */
+    public function detectFields(int $dictId): array {
+        $result = array_fill_keys(self::FIELD_ROLES, ['item' => null, 'score' => 0, 'reason' => '']);
+        $loaded = $this->loadDictionary($dictId);
+        if ($loaded === null) {
+            return $result;
+        }
+        $cands = $this->candidateItems($loaded['dict']);
+        $samples = $this->sampleCases($dictId);
+        foreach ($cands as $name => $c) {
+            $t = self::tokens($name, $c['label']);
+            $agent = self::has($t, self::W_AGENT) || self::labelMentionsAgent($c['label']);
+            $sup = self::has($t, self::W_SUPERVISOR) || self::labelMentionsSupervisor($c['label']);
+            $isName = self::has($t, self::W_NAME);
+            $isCode = self::has($t, self::W_CODE);
+            $isPhone = self::has($t, self::W_PHONE);
+            $alpha = $c['item']->isAlpha();
+            $labelled = self::labelledValues($c['item']);
+
+            $values = [];
+            foreach ($samples as $s) {
+                $v = self::valueIn($s, $c);
+                if ($v !== null) {
+                    $values[] = $v;
+                }
+            }
+            $filled = count($values);
+            $phoneLike = $filled ? count(array_filter($values, fn($v) => preg_match('/^\+?[\d\s.\-()]{8,20}$/', $v) && strlen(preg_replace('/\D/', '', $v)) >= 8 && strlen(preg_replace('/\D/', '', $v)) <= 15)) / $filled : 0;
+            $textLike = $filled ? count(array_filter($values, fn($v) => preg_match('/\p{L}{2,}/u', $v))) / $filled : 0;
+            $distinct = $filled ? count(array_unique($values)) / $filled : 1;
+            $bonus = ($c['id'] ? 2 : 0) + ($filled ? 1 : 0);
+
+            // Agent / supervisor phone: never a respondent's phone.
+            if ($isPhone && ($agent || $sup) && !$sup) {
+                $score = 10 + $bonus + ($phoneLike >= 0.6 ? 5 : ($filled ? -6 : 0));
+                $this->keepBest($result, 'phone', $name, $score, 'name/label + phone-like values');
+            }
+            if ($agent && !$sup && $isName && !$isPhone) {
+                $score = 10 + $bonus + ($alpha ? 3 : -4) + ($textLike >= 0.6 ? 3 : ($filled ? -4 : 0));
+                $this->keepBest($result, 'name', $name, $score, 'name/label mention the agent name');
+            }
+            if ($agent && !$sup && !$isPhone && (!$isName || $isCode)) {
+                $score = 9 + $bonus + ($isCode ? 2 : 0) + ($labelled >= 3 ? 3 : 0) + ($filled && $distinct < 1 ? 1 : 0) + ($alpha && $textLike >= 0.6 ? -3 : 0);
+                $this->keepBest($result, 'code', $name, $score, $labelled >= 3 ? 'agent code with a value set of names' : 'name/label mention the agent code');
+            }
+            if ($sup && !$isPhone) {
+                $score = 9 + $bonus + ($isName ? 2 : 0) + ($labelled >= 3 ? 2 : 0);
+                $this->keepBest($result, 'supervisor', $name, $score, 'name/label mention the supervisor / team leader');
+            }
+        }
+        foreach ($result as $role => $r) {
+            if ($r['score'] < 10) {
+                $result[$role] = ['item' => null, 'score' => 0, 'reason' => ''];
+            }
+        }
+        return $result;
+    }
+
+    private function keepBest(array &$result, string $role, string $item, int $score, string $reason): void {
+        if ($score > $result[$role]['score']) {
+            $result[$role] = ['item' => $item, 'score' => $score, 'reason' => $reason];
+        }
+    }
+
+    /**
+     * Variables used for a dictionary: the validated ones when an
+     * administrator confirmed them, else the detected ones. Detection is
+     * re-run when the dictionary changes; validated choices are kept as long
+     * as the variable still exists.
+     *
+     * @return array{fields: array<string,?string>, validated:bool, detected: array<string,?string>}
+     */
+    public function effectiveFields(int $dictId): array {
+        $loaded = $this->loadDictionary($dictId);
+        $none = array_fill_keys(self::FIELD_ROLES, null);
+        if ($loaded === null) {
+            return ['fields' => $none, 'validated' => false, 'detected' => $none];
+        }
+        $key = 'fields:' . $dictId;
+        $saved = $this->getSetting($key, []);
+        if (($saved['hash'] ?? null) !== $loaded['hash'] || !isset($saved['detected'])) {
+            $detected = array_map(fn($r) => $r['item'], $this->detectFields($dictId));
+            $cands = $this->candidateItems($loaded['dict']);
+            $validated = [];
+            foreach (($saved['validated_fields'] ?? []) as $role => $item) {
+                $validated[$role] = ($item !== null && isset($cands[strtoupper($item)])) ? strtoupper($item) : null;
+            }
+            $saved = ['hash' => $loaded['hash'], 'detected' => $detected,
+                      'validated' => (bool) ($saved['validated'] ?? false) && $validated, 'validated_fields' => $validated];
+            $this->putSetting($key, $saved);
+            $this->pdo->perform('DELETE FROM `' . self::T_CONTACTS . '` WHERE `dictionary_id` = :d', ['d' => $dictId]);
+        }
+        $fields = $saved['validated'] ? array_merge($none, $saved['validated_fields']) : array_merge($none, $saved['detected']);
+        return ['fields' => $fields, 'validated' => (bool) $saved['validated'], 'detected' => array_merge($none, $saved['detected'])];
+    }
+
+    /** Variables chosen by an administrator (null values: none). */
+    public function saveFields(int $dictId, array $fields): void {
+        $loaded = $this->loadDictionary($dictId);
+        if ($loaded === null) {
+            throw new \InvalidArgumentException('Unknown dictionary.');
+        }
+        $cands = $this->candidateItems($loaded['dict']);
+        $clean = [];
+        foreach (self::FIELD_ROLES as $role) {
+            $item = isset($fields[$role]) && $fields[$role] !== '' ? strtoupper((string) $fields[$role]) : null;
+            if ($item !== null && !isset($cands[$item])) {
+                throw new \InvalidArgumentException("Variable $item is not a single-occurrence item of this dictionary.");
+            }
+            $clean[$role] = $item;
+        }
+        $this->effectiveFields($dictId);
+        $key = 'fields:' . $dictId;
+        $saved = $this->getSetting($key, []);
+        $saved['validated'] = true;
+        $saved['validated_fields'] = $clean;
+        $this->putSetting($key, $saved);
+        $this->pdo->perform('DELETE FROM `' . self::T_CONTACTS . '` WHERE `dictionary_id` = :d', ['d' => $dictId]);
+    }
+
+    /** Back to automatic detection for a dictionary. */
+    public function resetFields(int $dictId): void {
+        $key = 'fields:' . $dictId;
+        $saved = $this->getSetting($key, []);
+        $saved['validated'] = false;
+        $saved['validated_fields'] = [];
+        $this->putSetting($key, $saved);
+        $this->pdo->perform('DELETE FROM `' . self::T_CONTACTS . '` WHERE `dictionary_id` = :d', ['d' => $dictId]);
+    }
+
+    /**
+     * For the settings panel: candidate variables with label and an example
+     * value, plus the current choice per role.
+     */
+    public function fieldsPanel(int $dictId): array {
+        $loaded = $this->loadDictionary($dictId);
+        if ($loaded === null) {
+            return ['candidates' => [], 'fields' => array_fill_keys(self::FIELD_ROLES, null), 'validated' => false, 'detected' => array_fill_keys(self::FIELD_ROLES, null)];
+        }
+        $samples = $this->sampleCases($dictId, 5);
+        $cands = [];
+        foreach ($this->candidateItems($loaded['dict']) as $name => $c) {
+            $example = null;
+            foreach ($samples as $s) {
+                $example = self::valueIn($s, $c);
+                if ($example !== null) {
+                    $lbl = self::valueLabel($c['item'], $example);
+                    $example = $lbl !== null ? "$example = $lbl" : $example;
+                    break;
+                }
+            }
+            $cands[] = ['name' => $name, 'label' => $c['label'], 'id' => $c['id'], 'example' => $example !== null ? mb_substr($example, 0, 80) : null];
+        }
+        $eff = $this->effectiveFields($dictId);
+        return ['candidates' => $cands] + $eff;
+    }
+
+    /** Agent details read from one case with the given variables. */
+    private function extractAgentValues(int $dictId, array $case, array $fields): array {
+        $out = array_fill_keys(self::FIELD_ROLES, null);
+        $loaded = $this->loadDictionary($dictId);
+        if ($loaded === null) {
+            return $out;
+        }
+        $cands = $this->candidateItems($loaded['dict']);
+        foreach ($fields as $role => $item) {
+            if ($item === null || !isset($cands[$item])) {
+                continue;
+            }
+            $v = self::valueIn($case, $cands[$item]);
+            if ($v === null) {
+                continue;
+            }
+            $label = self::valueLabel($cands[$item]['item'], $v);
+            if ($role === 'code') {
+                $out['code'] = $v;
+                $codeLabel = $label;
+            } elseif ($role === 'supervisor') {
+                $out['supervisor'] = $label ?? $v;
+            } else {
+                $out[$role] = $role === 'name' ? ($label ?? $v) : $v;
+            }
+        }
+        // No name in the case: the label of the agent code in its value set.
+        if ($out['name'] === null && isset($codeLabel)) {
+            $out['name'] = $codeLabel;
+        }
+        return $out;
+    }
+
+    // ------------------------------------------------------------------ views
+
+    /**
+     * Status of a last sync time against the thresholds.
+     */
+    public static function statusOf(?int $lastTime, int $now, array $settings): string {
+        if ($lastTime === null) {
+            return self::STATUS_NEVER;
+        }
+        $age = max(0, $now - $lastTime) / 60;
+        if ($age < $settings['late_minutes']) {
+            return self::STATUS_OK;
+        }
+        return $age < $settings['silent_minutes'] ? self::STATUS_LATE : self::STATUS_SILENT;
+    }
+
+    /** Start of the period, as a Y-m-d day, or null for all time. */
+    private static function periodStart(string $period): ?string {
+        return match ($period) {
+            'today' => date('Y-m-d'),
+            '7d' => date('Y-m-d', strtotime('-6 days')),
+            '30d' => date('Y-m-d', strtotime('-29 days')),
+            default => null,
+        };
+    }
+
+    /**
+     * Rows for the Agents and Devices views, filtered and sorted. Small data
+     * (one row per account / device): built in PHP from the aggregate tables.
+     *
+     * @param array{dictionary?:?int, period?:string, status?:?string, role?:?int, q?:string} $filters
+     * @return array{rows: array[], counters: array<string,int>, now:int, settings:array}
+     */
+    public function build(string $view, array $filters): array {
+        $this->ensureTables();
+        $settings = $this->getSettings();
+        $now = (int) $this->pdo->fetchValue('SELECT UNIX_TIMESTAMP()');
+        $dictFilter = isset($filters['dictionary']) && $filters['dictionary'] ? (int) $filters['dictionary'] : null;
+        $from = self::periodStart((string) ($filters['period'] ?? '7d'));
+
+        $where = $dictFilter !== null ? ' WHERE `dictionary_id` = ' . $dictFilter : '';
+        $last = $this->pdo->fetchAll('SELECT `username`, `device`, `dictionary_id`, `first_time`, `last_time`, `syncs`, `cases` FROM `' . self::T_LAST . '`' . $where);
+        $periodRows = [];
+        if ($from === null) {
+            // All time: the totals are already in the per-device table.
+            foreach ($last as $l) {
+                $k = $l['username'] . "\0" . $l['device'];
+                $periodRows[$k] = [($periodRows[$k][0] ?? 0) + (int) $l['syncs'], ($periodRows[$k][1] ?? 0) + (int) $l['cases']];
+            }
+        }
+        $pw = [];
+        $bind = [];
+        if ($from !== null) {
+            $pw[] = '`day` >= :from';
+            $bind['from'] = $from;
+        }
+        if ($dictFilter !== null) {
+            $pw[] = '`dictionary_id` = ' . $dictFilter;
+        }
+        if ($from !== null) {
+            foreach ($this->pdo->fetchAll('SELECT `username`, `device`, SUM(`syncs`) AS s, SUM(`cases`) AS c FROM `' . self::T_DAILY . '`'
+                    . ' WHERE ' . implode(' AND ', $pw) . ' GROUP BY `username`, `device`', $bind) as $p) {
+                $periodRows[$p['username'] . "\0" . $p['device']] = [(int) $p['s'], (int) $p['c']];
+            }
+        }
+        $contacts = [];
+        foreach ($this->pdo->fetchAll('SELECT `username`, `device`, `dictionary_id`, `revision`, `code`, `name`, `phone`, `supervisor` FROM `' . self::T_CONTACTS . '`'
+                . ($dictFilter !== null ? ' WHERE `dictionary_id` = ' . $dictFilter : '')) as $c) {
+            if ($c['code'] === null && $c['name'] === null && $c['phone'] === null && $c['supervisor'] === null) {
+                continue;
+            }
+            $k = $c['username'] . "\0" . $c['device'];
+            if (!isset($contacts[$k]) || (int) $c['revision'] > (int) $contacts[$k]['revision']) {
+                $contacts[$k] = $c;
+            }
+        }
+        $labels = $this->pdo->fetchPairs('SELECT `device`, `label` FROM `' . self::T_DEVICES . '`');
+        $users = [];
+        foreach ($this->pdo->fetchAll('SELECT u.`username`, u.`first_name`, u.`last_name`, u.`phone`, u.`email`, u.`role`, r.`name` AS role_name
+                                          FROM `cspro_users` u LEFT JOIN `cspro_roles` r ON r.`id` = u.`role`') as $u) {
+            $users[$u['username']] = $u;
+        }
+        $dicts = $this->dictionaries();
+
+        $rows = $view === 'devices'
+            ? $this->buildDevices($last, $periodRows, $contacts, $labels, $users, $dicts, $now, $settings)
+            : $this->buildAgents($last, $periodRows, $contacts, $labels, $users, $dicts, $now, $settings, $dictFilter === null);
+
+        // Counters before the status / text filters, after the dictionary and role filters.
+        $role = isset($filters['role']) && $filters['role'] !== '' && $filters['role'] !== null ? (int) $filters['role'] : null;
+        if ($role !== null) {
+            $rows = array_values(array_filter($rows, fn($r) => $r['role_id'] === $role));
+        }
+        $counters = array_fill_keys([self::STATUS_OK, self::STATUS_LATE, self::STATUS_SILENT, self::STATUS_NEVER], 0);
+        foreach ($rows as $r) {
+            $counters[$r['status']]++;
+        }
+        $status = $filters['status'] ?? null;
+        if ($status) {
+            $rows = array_values(array_filter($rows, fn($r) => $r['status'] === $status));
+        }
+        $q = trim((string) ($filters['q'] ?? ''));
+        if ($q !== '') {
+            $needle = mb_strtolower($q);
+            $rows = array_values(array_filter($rows, fn($r) => str_contains($r['search'], $needle)));
+        }
+        return ['rows' => $rows, 'counters' => $counters, 'now' => $now, 'settings' => $settings];
+    }
+
+    private static function fullName(?array $u): string {
+        if (!$u) {
+            return '';
+        }
+        return trim(trim((string) $u['first_name']) . ' ' . trim((string) $u['last_name']));
+    }
+
+    private function buildAgents(array $last, array $period, array $contacts, array $labels, array $users, array $dicts, int $now, array $settings, bool $withNever): array {
+        $tracked = array_flip($settings['tracked_roles']);
+        $agents = [];
+        foreach ($last as $l) {
+            $u = $l['username'];
+            $a = &$agents[$u];
+            $a ??= ['devices' => [], 'dicts' => [], 'last_time' => 0, 'first_time' => PHP_INT_MAX, 'last_device' => null, 'syncs_total' => 0, 'cases_total' => 0];
+            $a['devices'][$l['device']] = max($a['devices'][$l['device']] ?? 0, (int) $l['last_time']);
+            $a['dicts'][(int) $l['dictionary_id']] = true;
+            if ((int) $l['last_time'] >= $a['last_time']) {
+                $a['last_time'] = (int) $l['last_time'];
+                $a['last_device'] = $l['device'];
+            }
+            $a['first_time'] = min($a['first_time'], (int) $l['first_time']);
+            $a['syncs_total'] += (int) $l['syncs'];
+            $a['cases_total'] += (int) $l['cases'];
+            unset($a);
+        }
+        if ($withNever) {
+            foreach ($users as $name => $u) {
+                if (!isset($agents[$name]) && isset($tracked[(int) $u['role']])) {
+                    $agents[$name] = null;
+                }
+            }
+        }
+        $rows = [];
+        foreach ($agents as $name => $a) {
+            $u = $users[$name] ?? null;
+            if ($u !== null && !isset($tracked[(int) $u['role']])) {
+                continue; // administrators and other untracked roles
+            }
+            $syncs = 0;
+            $cases = 0;
+            $declared = null;
+            $declaredNames = [];
+            $devices = [];
+            if ($a !== null) {
+                arsort($a['devices']);
+                foreach ($a['devices'] as $dev => $t) {
+                    [$s, $c] = $period[$name . "\0" . $dev] ?? [0, 0];
+                    $syncs += $s;
+                    $cases += $c;
+                    $info = $contacts[$name . "\0" . $dev] ?? null;
+                    if ($info !== null) {
+                        $declared ??= $info;
+                        $id = mb_strtolower(trim(($info['code'] ?? '') . '|' . ($info['name'] ?? '')));
+                        if ($id !== '|') {
+                            $declaredNames[$id] = true;
+                        }
+                    }
+                    $devices[] = ['id' => $dev, 'label' => $labels[$dev] ?? null, 'last_time' => $t];
+                }
+            }
+            $lastTime = $a['last_time'] ?? null;
+            $status = self::statusOf($lastTime, $now, $settings);
+            $row = [
+                'username' => $name,
+                'full_name' => self::fullName($u),
+                'phone' => $u['phone'] ?? null,
+                'email' => $u['email'] ?? null,
+                'role_id' => $u !== null ? (int) $u['role'] : null,
+                'role' => $u['role_name'] ?? null,
+                'account_missing' => $u === null,
+                'status' => $status,
+                'last_time' => $lastTime,
+                'first_time' => $a !== null ? $a['first_time'] : null,
+                'last_device' => $a['last_device'] ?? null,
+                'last_device_label' => $a !== null ? ($labels[$a['last_device']] ?? null) : null,
+                'devices' => $devices,
+                'dictionaries' => $a !== null ? array_values(array_map(fn($id) => $dicts[$id]['label'] ?? ('#' . $id), array_keys($a['dicts']))) : [],
+                'syncs' => $syncs,
+                'cases' => $cases,
+                'syncs_total' => $a['syncs_total'] ?? 0,
+                'declared' => $declared !== null ? ['code' => $declared['code'], 'name' => $declared['name'], 'phone' => $declared['phone'], 'supervisor' => $declared['supervisor']] : null,
+                'shared_account' => count($declaredNames) > 1,
+            ];
+            $row['search'] = mb_strtolower(implode(' ', array_filter([
+                $name, $row['full_name'], $row['phone'], $row['email'], $row['role'],
+                $declared['code'] ?? null, $declared['name'] ?? null, $declared['phone'] ?? null, $declared['supervisor'] ?? null,
+                implode(' ', array_column($devices, 'id')), implode(' ', array_filter(array_column($devices, 'label'))),
+                implode(' ', $row['dictionaries']),
+            ])));
+            $rows[] = $row;
+        }
+        return $rows;
+    }
+
+    private function buildDevices(array $last, array $period, array $contacts, array $labels, array $users, array $dicts, int $now, array $settings): array {
+        $devices = [];
+        foreach ($last as $l) {
+            $d = &$devices[$l['device']];
+            $d ??= ['users' => [], 'dicts' => [], 'last_time' => 0, 'last_user' => null, 'first_time' => PHP_INT_MAX];
+            $d['users'][$l['username']] = max($d['users'][$l['username']] ?? 0, (int) $l['last_time']);
+            $d['dicts'][(int) $l['dictionary_id']] = true;
+            if ((int) $l['last_time'] >= $d['last_time']) {
+                $d['last_time'] = (int) $l['last_time'];
+                $d['last_user'] = $l['username'];
+            }
+            $d['first_time'] = min($d['first_time'], (int) $l['first_time']);
+            unset($d);
+        }
+        $tracked = array_flip($settings['tracked_roles']);
+        $rows = [];
+        foreach ($devices as $dev => $d) {
+            // Skip devices used only by administrators and other untracked roles.
+            $relevant = false;
+            foreach (array_keys($d['users']) as $u) {
+                if (!isset($users[$u]) || isset($tracked[(int) $users[$u]['role']])) {
+                    $relevant = true;
+                    break;
+                }
+            }
+            if (!$relevant) {
+                continue;
+            }
+            arsort($d['users']);
+            $syncs = 0;
+            $cases = 0;
+            foreach (array_keys($d['users']) as $u) {
+                [$s, $c] = $period[$u . "\0" . $dev] ?? [0, 0];
+                $syncs += $s;
+                $cases += $c;
+            }
+            $lu = $users[$d['last_user']] ?? null;
+            $info = $contacts[$d['last_user'] . "\0" . $dev] ?? null;
+            $row = [
+                'device' => $dev,
+                'label' => $labels[$dev] ?? null,
+                'status' => self::statusOf($d['last_time'], $now, $settings),
+                'last_time' => $d['last_time'],
+                'first_time' => $d['first_time'],
+                'last_user' => $d['last_user'],
+                'last_user_name' => self::fullName($lu),
+                'last_user_phone' => $lu['phone'] ?? null,
+                'role_id' => $lu !== null ? (int) $lu['role'] : null,
+                'users' => array_keys($d['users']),
+                'shared_device' => count($d['users']) > 1,
+                'dictionaries' => array_values(array_map(fn($id) => $dicts[$id]['label'] ?? ('#' . $id), array_keys($d['dicts']))),
+                'syncs' => $syncs,
+                'cases' => $cases,
+                'declared' => $info !== null ? ['code' => $info['code'], 'name' => $info['name'], 'phone' => $info['phone'], 'supervisor' => $info['supervisor']] : null,
+            ];
+            $row['search'] = mb_strtolower(implode(' ', array_filter([
+                $dev, $row['label'], implode(' ', $row['users']), $row['last_user_name'], $row['last_user_phone'],
+                $info['code'] ?? null, $info['name'] ?? null, $info['phone'] ?? null, $info['supervisor'] ?? null,
+                implode(' ', $row['dictionaries']),
+            ])));
+            $rows[] = $row;
+        }
+        return $rows;
+    }
+
+    /**
+     * Journal: the synchronizations themselves, newest first, paged in SQL.
+     *
+     * @return array{rows: array[], total:int, total_capped:bool, now:int}
+     */
+    public function journal(array $filters, int $offset, int $limit, string $dir = 'desc'): array {
+        $this->ensureTables();
+        $where = [];
+        $bind = [];
+        if (!empty($filters['dictionary'])) {
+            $where[] = 'h.`dictionary_id` = :dict';
+            $bind['dict'] = (int) $filters['dictionary'];
+        }
+        if (!empty($filters['username'])) {
+            $where[] = 'h.`username` = :user';
+            $bind['user'] = (string) $filters['username'];
+        }
+        if (!empty($filters['device'])) {
+            $where[] = 'h.`device` = :device';
+            $bind['device'] = (string) $filters['device'];
+        }
+        if (!empty($filters['direction']) && in_array($filters['direction'], ['put', 'get', 'both'], true)) {
+            $where[] = 'h.`direction` = :direction';
+            $bind['direction'] = $filters['direction'];
+        }
+        $from = self::periodStart((string) ($filters['period'] ?? '7d'));
+        if ($from !== null) {
+            $where[] = 'h.`created_time` >= :from';
+            $bind['from'] = $from . ' 00:00:00';
+        }
+        $q = trim((string) ($filters['q'] ?? ''));
+        if ($q !== '') {
+            $where[] = '(h.`username` LIKE :q OR h.`device` LIKE :q)';
+            $bind['q'] = '%' . addcslashes($q, '%_\\') . '%';
+        }
+        $sqlWhere = $where ? ' WHERE ' . implode(' AND ', $where) : '';
+        $cap = 100000;
+        $total = (int) $this->pdo->fetchValue("SELECT COUNT(*) FROM (SELECT 1 FROM `cspro_sync_history` h$sqlWhere LIMIT $cap) t", $bind);
+        $order = strtolower($dir) === 'asc' ? 'ASC' : 'DESC';
+        $rows = $this->pdo->fetchAll("SELECT h.`revision`, COALESCE(h.`username`, '') AS username, h.`device`, h.`dictionary_id`, h.`direction`, h.`universe`,
+                UNIX_TIMESTAMP(h.`created_time`) AS ts
+              FROM `cspro_sync_history` h$sqlWhere ORDER BY h.`revision` $order LIMIT " . max(0, $offset) . ', ' . max(1, min(5000, $limit)), $bind);
+
+        // Cases written by the synchronizations of this page.
+        $byDict = [];
+        foreach ($rows as $r) {
+            $byDict[(int) $r['dictionary_id']][] = (int) $r['revision'];
+        }
+        $cases = [];
+        foreach ($byDict as $d => $revs) {
+            $table = $this->dictTable($d);
+            if ($table === null) {
+                continue;
+            }
+            try {
+                foreach ($this->pdo->fetchAll("SELECT `revision`, COUNT(*) AS n FROM `$table` WHERE `revision` IN (" . implode(',', $revs) . ') GROUP BY `revision`') as $c) {
+                    $cases[(int) $c['revision']] = (int) $c['n'];
+                }
+            } catch (\Throwable $e) {
+            }
+        }
+        $labels = $rows ? $this->pdo->fetchPairs('SELECT `device`, `label` FROM `' . self::T_DEVICES . '`') : [];
+        $users = $rows ? $this->pdo->fetchAssoc('SELECT `username`, `first_name`, `last_name` FROM `cspro_users`') : [];
+        $dicts = $this->dictionaries();
+        $out = [];
+        foreach ($rows as $r) {
+            $u = $users[$r['username']] ?? null;
+            $out[] = [
+                'revision' => (int) $r['revision'],
+                'time' => (int) $r['ts'],
+                'username' => $r['username'],
+                'full_name' => self::fullName($u),
+                'device' => $r['device'],
+                'device_label' => $labels[$r['device']] ?? null,
+                'dictionary' => $dicts[(int) $r['dictionary_id']]['label'] ?? ('#' . $r['dictionary_id']),
+                'direction' => $r['direction'],
+                'universe' => $r['universe'],
+                'cases' => $cases[(int) $r['revision']] ?? 0,
+            ];
+        }
+        return ['rows' => $out, 'total' => $total, 'total_capped' => $total >= $cap,
+                'now' => (int) $this->pdo->fetchValue('SELECT UNIX_TIMESTAMP()')];
+    }
+
+    /** Roles, for the role filter and the tracked roles setting. */
+    public function roles(): array {
+        return array_map(fn($r) => ['id' => (int) $r['id'], 'name' => (string) $r['name']],
+            $this->pdo->fetchAll('SELECT `id`, `name` FROM `cspro_roles` ORDER BY `name`'));
+    }
+
+    /** True once every synchronization has been aggregated. */
+    public function isCaughtUp(): bool {
+        return $this->pendingRows() === 0;
+    }
+}

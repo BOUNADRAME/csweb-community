@@ -69,6 +69,12 @@
                                 <span>Map Report</span>
                             </a>
                         </li>
+                        <li id="sync-activity-nav-item" class="nav-item {{ app.request.attributes.get('_route') == 'syncActivity' ? 'active' : '' }}">
+                            <a class="nav-link" href="{{ path('syncActivity') }}">
+                                <i class="fas fa-fw fa-mobile-alt"></i>
+                                <span>Sync Activity</span>
+                            </a>
+                        </li>
                     {% endif %}
                 {% endblock %}
                 {# nav #}

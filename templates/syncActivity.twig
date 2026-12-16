@@ -1,0 +1,526 @@
+{% extends "base.twig" %}
+{% block resources %}
+    <style>
+        .sa-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: .75rem; }
+        .sa-toolbar .left, .sa-toolbar .right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .sa-hint { font-size: .78rem; color: #858796; }
+        .sa-live { display: flex; align-items: center; gap: 6px; font-size: .85rem; color: #5a5c69; margin: 0; }
+        .sa-kpis { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 1rem; }
+        .sa-kpi { flex: 1 1 0; min-width: 150px; background: #fff; border-left: 5px solid #ccc; border-radius: 4px; padding: 10px 14px;
+                  box-shadow: 0 .15rem 1.75rem 0 rgba(58,59,69,.08); cursor: pointer; transition: transform .1s ease; }
+        .sa-kpi:hover { transform: translateY(-1px); }
+        .sa-kpi.active { outline: 2px solid #4e73df; }
+        .sa-kpi .lbl { font-size: .72rem; text-transform: uppercase; font-weight: 700; color: #858796; letter-spacing: .3px; }
+        .sa-kpi .val { font-size: 1.6rem; font-weight: 700; color: #3a3b45; line-height: 1.2; }
+        .sa-kpi .sub { font-size: .75rem; color: #858796; }
+        .sa-kpi.ok { border-left-color: #1cc88a; } .sa-kpi.late { border-left-color: #f6c23e; }
+        .sa-kpi.silent { border-left-color: #e74a3b; } .sa-kpi.never { border-left-color: #b7b9cc; }
+        .sa-dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; vertical-align: middle; margin-right: 6px; }
+        .sa-dot.ok { background: #1cc88a; } .sa-dot.late { background: #f6c23e; } .sa-dot.silent { background: #e74a3b; } .sa-dot.never { background: #b7b9cc; }
+        .sa-status { white-space: nowrap; font-weight: 600; font-size: .82rem; }
+        .sa-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: .75rem 0; }
+        .sa-filters .form-control { width: auto; min-width: 120px; }
+        .sa-filters input.form-control { min-width: 220px; }
+        .sa-chip { display: inline-flex; align-items: center; gap: 6px; background: #eaecf4; border-radius: 12px; padding: 2px 10px; font-size: .8rem; }
+        .sa-chip button { border: 0; background: none; padding: 0; line-height: 1; color: #858796; cursor: pointer; }
+        table.sa-table { width: 100%; font-size: .85rem; }
+        table.sa-table th { white-space: nowrap; cursor: default; user-select: none; }
+        table.sa-table th[data-sort] { cursor: pointer; }
+        table.sa-table th[data-sort]:after { content: " \f0dc"; font-family: "Font Awesome 5 Free"; font-weight: 900; color: #d1d3e2; }
+        table.sa-table th.sorted-asc:after { content: " \f0de"; color: #4e73df; }
+        table.sa-table th.sorted-desc:after { content: " \f0dd"; color: #4e73df; }
+        table.sa-table td { vertical-align: middle; }
+        .sa-muted { color: #858796; font-size: .78rem; }
+        .sa-declared { font-size: .78rem; color: #4e5a7a; }
+        .sa-declared i { color: #858796; }
+        .sa-edit { border: 0; background: none; color: #b7b9cc; padding: 0 4px; cursor: pointer; }
+        .sa-edit:hover { color: #4e73df; }
+        .sa-link { cursor: pointer; color: #4e73df; }
+        .sa-warn { color: #e0a800; font-size: .78rem; white-space: nowrap; }
+        .sa-pager { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: .5rem; font-size: .85rem; }
+        .sa-field-row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+        .sa-field-row label { width: 110px; margin: 0; font-weight: 600; font-size: .85rem; }
+        .sa-field-row select { flex: 1; }
+        #sa-print { display: none; }
+        @media print {
+            @page { size: landscape; margin: 10mm; }
+            body * { visibility: hidden; }
+            #sa-print, #sa-print * { visibility: visible; }
+            #sa-print { display: block !important; position: absolute; left: 0; top: 0; width: 100%; }
+            #sa-print table { width: 100%; border-collapse: collapse; font-size: 9pt; }
+            #sa-print th, #sa-print td { border: 1px solid #999; padding: 3px 5px; text-align: left; vertical-align: top; }
+            #sa-print th { background: #eee !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            .sa-dot { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        }
+    </style>
+{% endblock %}
+{% block helps %}
+    <li class="nav-item mx-1">
+        <a href="https://bounadrame.github.io/csweb-community/guides/admin/sync-activity" target="_blank" class="nav-text-cspro"><i class="far fa-question-circle"></i> Help</a>
+    </li>
+{% endblock %}
+{% block content %}
+    <div class="row"><div class="col-12"><div id="alert" class="alert-placeholder-cspro alert-margin-cspro"></div></div></div>
+
+    <div class="sa-toolbar">
+        <div class="left">
+            <h5 class="m-0"><i class="fas fa-mobile-alt"></i> Sync Activity</h5>
+            <span class="sa-hint" id="sa-updated">Last update: —</span>
+            <span class="sa-hint" id="sa-pending" style="display:none"></span>
+        </div>
+        <div class="right">
+            <label class="sa-live"><input type="checkbox" id="sa-live" checked> Auto-refresh (1 min)</label>
+            <button type="button" class="btn btn-secondary btn-sm" id="sa-refresh"><i class="fas fa-sync-alt"></i> Refresh</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="sa-export"><i class="fas fa-file-csv"></i> Export CSV</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="sa-print-btn"><i class="fas fa-print"></i> Print / PDF</button>
+            {% if canEdit %}
+            <button type="button" class="btn btn-outline-primary btn-sm" id="sa-settings-btn"><i class="fas fa-cog"></i> Settings</button>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="sa-kpis" id="sa-kpis">
+        <div class="sa-kpi ok" data-status="ok"><div class="lbl"><span class="sa-dot ok"></span>Up to date</div><div class="val" id="k-ok">—</div><div class="sub" id="k-ok-sub"></div></div>
+        <div class="sa-kpi late" data-status="late"><div class="lbl"><span class="sa-dot late"></span>Late</div><div class="val" id="k-late">—</div><div class="sub" id="k-late-sub"></div></div>
+        <div class="sa-kpi silent" data-status="silent"><div class="lbl"><span class="sa-dot silent"></span>Silent</div><div class="val" id="k-silent">—</div><div class="sub" id="k-silent-sub"></div></div>
+        <div class="sa-kpi never" data-status="never"><div class="lbl"><span class="sa-dot never"></span>Never synced</div><div class="val" id="k-never">—</div><div class="sub" id="k-never-sub">accounts without any sync</div></div>
+    </div>
+
+    <div class="card shadow mb-4">
+        <div class="card-header py-2">
+            <ul class="nav nav-tabs card-header-tabs" id="sa-tabs">
+                <li class="nav-item"><a class="nav-link active" href="#" data-view="agents"><i class="fas fa-user"></i> Agents</a></li>
+                <li class="nav-item"><a class="nav-link" href="#" data-view="devices"><i class="fas fa-tablet-alt"></i> Devices</a></li>
+                <li class="nav-item"><a class="nav-link" href="#" data-view="journal"><i class="fas fa-list"></i> Journal</a></li>
+            </ul>
+        </div>
+        <div class="card-body pt-1">
+            <div class="sa-filters">
+                <input type="search" class="form-control form-control-sm" id="f-q" placeholder="Search name, phone, code, device…">
+                <select class="form-control form-control-sm" id="f-dictionary"><option value="">All dictionaries</option></select>
+                <select class="form-control form-control-sm" id="f-period" title="Period of the Syncs and Cases columns">
+                    <option value="today">Today</option><option value="7d" selected>Last 7 days</option>
+                    <option value="30d">Last 30 days</option><option value="all">All time</option>
+                </select>
+                <select class="form-control form-control-sm sa-not-journal" id="f-status">
+                    <option value="">All statuses</option><option value="ok">Up to date</option><option value="late">Late</option>
+                    <option value="silent">Silent</option><option value="never">Never synced</option>
+                </select>
+                <select class="form-control form-control-sm sa-not-journal" id="f-role"><option value="">All roles</option></select>
+                <select class="form-control form-control-sm sa-journal" id="f-direction" style="display:none">
+                    <option value="">Send and receive</option><option value="put">Send only</option><option value="get">Receive only</option><option value="both">Send + receive</option>
+                </select>
+                <span id="f-chips"></span>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm table-hover sa-table" id="sa-table"><thead></thead><tbody><tr><td class="text-muted">Loading…</td></tr></tbody></table>
+            </div>
+            <div class="sa-pager">
+                <div id="sa-count" class="text-muted"></div>
+                <div class="d-flex align-items-center" style="gap:8px">
+                    <select class="form-control form-control-sm" id="f-length" style="width:auto">
+                        <option>25</option><option selected>50</option><option>100</option>
+                    </select>
+                    <div class="btn-group btn-group-sm">
+                        <button class="btn btn-outline-secondary" id="p-prev">&laquo; Previous</button>
+                        <button class="btn btn-outline-secondary" id="p-next">Next &raquo;</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="sa-print"></div>
+
+    {% if canEdit %}
+    <div class="modal fade" id="sa-settings" tabindex="-1" role="dialog" aria-hidden="true">
+        <div class="modal-dialog modal-lg" role="document">
+            <div class="modal-content">
+                <div class="modal-header"><h5 class="modal-title"><i class="fas fa-cog"></i> Sync Activity settings</h5>
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button></div>
+                <div class="modal-body">
+                    <h6 class="font-weight-bold">Status thresholds</h6>
+                    <p class="sa-muted mb-2">Shared by every user. Census: for example late after 30 minutes; survey: 24 hours.</p>
+                    <div class="form-inline mb-2" style="gap:8px">
+                        <span class="sa-dot ok"></span> Up to date, then <span class="sa-dot late ml-2"></span><b>late</b> after
+                        <input type="number" min="1" class="form-control form-control-sm" id="s-late-v" style="width:90px">
+                        <select class="form-control form-control-sm" id="s-late-u"><option value="1">minutes</option><option value="60">hours</option><option value="1440">days</option></select>
+                    </div>
+                    <div class="form-inline mb-3" style="gap:8px">
+                        <span class="sa-dot silent"></span><b>Silent</b> after
+                        <input type="number" min="1" class="form-control form-control-sm" id="s-silent-v" style="width:90px">
+                        <select class="form-control form-control-sm" id="s-silent-u"><option value="1">minutes</option><option value="60">hours</option><option value="1440">days</option></select>
+                    </div>
+                    <h6 class="font-weight-bold">Tracked roles</h6>
+                    <p class="sa-muted mb-1">Accounts of these roles are listed, and counted as "never synced" when they have no sync. Administrators are not tracked by default.</p>
+                    <div id="s-roles" class="mb-2"></div>
+                    <div class="text-right mb-3"><button type="button" class="btn btn-primary btn-sm" id="s-save">Save thresholds and roles</button></div>
+                    <hr>
+                    <h6 class="font-weight-bold">Agent details in the questionnaire</h6>
+                    <p class="sa-muted mb-2">CSWeb looks for the agent code, name, phone and supervisor in each dictionary (names, labels, value sets, recent values) and reads them from the last case sent by each device. Check or correct its choice here.</p>
+                    <select class="form-control form-control-sm mb-2" id="s-dict"></select>
+                    <div id="s-fields"><span class="sa-muted">Choose a dictionary.</span></div>
+                    <div class="d-flex justify-content-between mt-2">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="s-fields-reset">Back to automatic detection</button>
+                        <button type="button" class="btn btn-primary btn-sm" id="s-fields-save">Save variables</button>
+                    </div>
+                    <div id="s-msg" class="mt-2"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="modal fade" id="sa-device" tabindex="-1" role="dialog" aria-hidden="true">
+        <div class="modal-dialog" role="document">
+            <div class="modal-content">
+                <div class="modal-header"><h5 class="modal-title"><i class="fas fa-tablet-alt"></i> Device name</h5>
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button></div>
+                <div class="modal-body">
+                    <p class="sa-muted mb-1">CSPro only sends a device identifier: <code id="d-id"></code></p>
+                    <input type="text" maxlength="255" class="form-control" id="d-label" placeholder="e.g. Tablet 12 – Kaolack">
+                    <div id="d-msg" class="mt-2"></div>
+                </div>
+                <div class="modal-footer"><button type="button" class="btn btn-primary btn-sm" id="d-save">Save</button></div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
+    <script>
+        // jQuery and Bootstrap are loaded after the page content.
+        document.addEventListener("DOMContentLoaded", function () {
+            "use strict";
+            var URL_DATA = "{{ path('syncActivityData') }}";
+            var URL_EXPORT = "{{ path('syncActivityExport') }}";
+            var URL_SETTINGS = "{{ path('syncActivitySettings') }}";
+            var URL_FIELDS = "{{ path('syncActivityFields') }}";
+            var URL_DEVICE = "{{ path('syncActivityDeviceLabel') }}";
+            var CAN_EDIT = {{ canEdit ? 'true' : 'false' }};
+            var ROLE_NAMES = { code: "Agent code", name: "Agent name", phone: "Agent phone", supervisor: "Supervisor" };
+            var STATUS = { ok: "Up to date", late: "Late", silent: "Silent", never: "Never synced" };
+
+            var st = { view: "agents", start: 0, length: 50, sort: "status", dir: "desc", username: "", device: "",
+                       timer: null, inflight: null, last: null, settings: null };
+
+            function esc(s) { var d = document.createElement("div"); d.appendChild(document.createTextNode(s == null ? "" : String(s))); return d.innerHTML; }
+            function n(x) { return (x == null ? 0 : Number(x)).toLocaleString("en-US"); }
+            function ago(ts, now) {
+                if (!ts) return "—";
+                var s = Math.max(0, now - ts);
+                if (s < 60) return "just now";
+                if (s < 3600) return Math.floor(s / 60) + " min ago";
+                if (s < 86400) return Math.floor(s / 3600) + " h ago";
+                return Math.floor(s / 86400) + " d ago";
+            }
+            function date(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ""; }
+            function dur(min) {
+                if (min % 1440 === 0 && min > 2880) return (min / 1440) + " d";
+                if (min % 60 === 0) return (min / 60) + " h";
+                return min + " min";
+            }
+            function alertMsg(msg, cls) {
+                var $a = $("<div id='alert'></div>").addClass((cls || "alert alert-danger") + " alert-margin-cspro").text(msg);
+                $("#alert").replaceWith($a);
+            }
+            function clearAlert() { $("#alert").replaceWith("<div id='alert' class='alert-placeholder-cspro alert-margin-cspro'></div>"); }
+            function shortDev(id) { return id && id.length > 12 ? id.substring(0, 8) + "…" : (id || ""); }
+            function statusCell(s) { return '<span class="sa-status"><span class="sa-dot ' + s + '"></span>' + STATUS[s] + '</span>'; }
+            function deviceCell(id, label) {
+                if (!id) return '<span class="sa-muted">—</span>';
+                var main = label ? esc(label) + '<div class="sa-muted" title="' + esc(id) + '">' + esc(shortDev(id)) + '</div>'
+                                 : '<span title="' + esc(id) + '">' + esc(shortDev(id)) + '</span>';
+                var edit = CAN_EDIT ? '<button class="sa-edit" data-device="' + esc(id) + '" data-label="' + esc(label || "") + '" title="Name this device"><i class="fas fa-pen"></i></button>' : "";
+                return '<span class="sa-link" data-filter-device="' + esc(id) + '" title="Show its synchronizations">' + main + '</span>' + edit;
+            }
+            function declared(d) {
+                if (!d) return "";
+                var parts = [];
+                if (d.name) parts.push(esc(d.name));
+                if (d.code) parts.push("code " + esc(d.code));
+                if (d.phone) parts.push('<i class="fas fa-phone"></i> ' + esc(d.phone));
+                if (d.supervisor) parts.push("sup. " + esc(d.supervisor));
+                return parts.length ? '<div class="sa-declared" title="Read from the last case sent (questionnaire)"><i class="fas fa-clipboard-list"></i> ' + parts.join(" · ") + '</div>' : "";
+            }
+
+            var COLS = {
+                agents: [["Status", "status"], ["Agent", "name"], ["Contact"], ["Last sync", "last"], ["Last device", "devices"], ["Dictionaries"], ["Syncs", "syncs"], ["Cases", "cases"]],
+                devices: [["Status", "status"], ["Device", "device"], ["Last sync", "last"], ["Last agent"], ["Agent details (questionnaire)"], ["Accounts", "devices"], ["Syncs", "syncs"], ["Cases", "cases"]],
+                journal: [["Date", "revision"], ["Agent"], ["Device"], ["Dictionary"], ["Direction"], ["Cases"]]
+            };
+            var DIRECTION = { put: "Send", get: "Receive", both: "Send + receive" };
+
+            function rowHtml(view, r, now) {
+                if (view === "agents") {
+                    var name = r.full_name ? esc(r.full_name) : (r.username ? esc(r.username) : '<i class="sa-muted">unknown account</i>');
+                    var who = '<span class="sa-link" data-filter-user="' + esc(r.username) + '" title="Show its synchronizations">' + name + '</span>' +
+                        '<div class="sa-muted">' + esc(r.username || "") + (r.role ? " · " + esc(r.role) : "") +
+                        (r.account_missing && r.username ? ' · <span class="sa-warn">no CSWeb account</span>' : "") + '</div>' +
+                        (r.shared_account ? '<div class="sa-warn" title="The last cases of this account declare different agents"><i class="fas fa-exclamation-triangle"></i> account used by several agents?</div>' : "");
+                    var contact = (r.phone ? '<i class="fas fa-phone sa-muted"></i> ' + esc(r.phone) : "") +
+                        (r.email ? '<div class="sa-muted">' + esc(r.email) + '</div>' : "") + declared(r.declared);
+                    var more = r.devices && r.devices.length > 1 ? '<div class="sa-muted">+' + (r.devices.length - 1) + ' other device(s)</div>' : "";
+                    return [statusCell(r.status), who, contact || '<span class="sa-muted">—</span>',
+                        r.last_time ? ago(r.last_time, now) + '<div class="sa-muted">' + date(r.last_time) + '</div>' : '<span class="sa-muted">never</span>',
+                        deviceCell(r.last_device, r.last_device_label) + more,
+                        '<span class="sa-muted">' + esc((r.dictionaries || []).join(", ")) + '</span>', n(r.syncs), n(r.cases)];
+                }
+                if (view === "devices") {
+                    var agent = r.last_user ? '<span class="sa-link" data-filter-user="' + esc(r.last_user) + '">' + esc(r.last_user_name || r.last_user) + '</span>' +
+                        '<div class="sa-muted">' + esc(r.last_user) + (r.last_user_phone ? ' · <i class="fas fa-phone"></i> ' + esc(r.last_user_phone) : "") + '</div>' : '<span class="sa-muted">—</span>';
+                    var accounts = n((r.users || []).length) + (r.shared_device ? '<div class="sa-warn" title="' + esc((r.users || []).join(", ")) + '"><i class="fas fa-users"></i> shared device</div>' : "");
+                    return [statusCell(r.status), deviceCell(r.device, r.label), ago(r.last_time, now) + '<div class="sa-muted">' + date(r.last_time) + '</div>',
+                        agent, declared(r.declared) || '<span class="sa-muted">—</span>', accounts, n(r.syncs), n(r.cases)];
+                }
+                return [date(r.time) + '<div class="sa-muted">' + ago(r.time, now) + '</div>',
+                    '<span class="sa-link" data-filter-user="' + esc(r.username) + '">' + esc(r.full_name || r.username || "—") + '</span><div class="sa-muted">' + esc(r.username) + '</div>',
+                    deviceCell(r.device, r.device_label), esc(r.dictionary), esc(DIRECTION[r.direction] || r.direction), n(r.cases)];
+            }
+
+            function params(extra) {
+                var p = { view: st.view, start: st.start, length: st.length, sort: st.sort, dir: st.dir,
+                          q: $("#f-q").val(), dictionary: $("#f-dictionary").val(), period: $("#f-period").val() };
+                if (st.view !== "journal") { p.status = $("#f-status").val(); p.role = $("#f-role").val(); }
+                else { p.direction = $("#f-direction").val(); p.username = st.username; p.device = st.device; }
+                return $.extend(p, extra || {});
+            }
+
+            function renderHead() {
+                var html = "<tr>";
+                COLS[st.view].forEach(function (c) {
+                    var cls = c[1] && c[1] === st.sort ? (st.dir === "asc" ? "sorted-asc" : "sorted-desc") : "";
+                    html += "<th" + (c[1] ? ' data-sort="' + c[1] + '"' : "") + (cls ? ' class="' + cls + '"' : "") + ">" + c[0] + "</th>";
+                });
+                $("#sa-table thead").html(html + "</tr>");
+            }
+
+            function renderChips() {
+                var html = "";
+                if (st.view === "journal" && st.username) html += '<span class="sa-chip">Account: ' + esc(st.username) + ' <button data-clear="username">&times;</button></span> ';
+                if (st.view === "journal" && st.device) html += '<span class="sa-chip">Device: ' + esc(shortDev(st.device)) + ' <button data-clear="device">&times;</button></span>';
+                $("#f-chips").html(html);
+            }
+
+            function load() {
+                if (st.inflight) st.inflight.abort();
+                renderHead(); renderChips();
+                st.inflight = $.ajax({ url: URL_DATA, data: params(), dataType: "json", timeout: 60000 })
+                    .done(function (res) {
+                        clearAlert();
+                        st.last = res;
+                        var body = "";
+                        if (!res.rows.length) {
+                            body = '<tr><td colspan="' + COLS[st.view].length + '" class="text-muted">' +
+                                (st.view === "journal" ? "No synchronization for these filters." : "No agent or device for these filters.") + '</td></tr>';
+                        }
+                        res.rows.forEach(function (r) {
+                            body += "<tr><td>" + rowHtml(st.view, r, res.now).join("</td><td>") + "</td></tr>";
+                        });
+                        $("#sa-table tbody").html(body);
+                        var to = Math.min(st.start + res.rows.length, res.total);
+                        $("#sa-count").text(res.total ? (st.start + 1) + "–" + to + " of " + n(res.total) + (res.totalCapped ? "+" : "") : "0 result");
+                        $("#p-prev").prop("disabled", st.start === 0);
+                        $("#p-next").prop("disabled", to >= res.total);
+                        if (res.counters) {
+                            ["ok", "late", "silent", "never"].forEach(function (k) { $("#k-" + k).text(n(res.counters[k])); });
+                            var t = res.thresholds;
+                            $("#k-ok-sub").text("last sync < " + dur(t.late_minutes));
+                            $("#k-late-sub").text(dur(t.late_minutes) + " to " + dur(t.silent_minutes));
+                            $("#k-silent-sub").text("no sync for " + dur(t.silent_minutes) + " or more");
+                            $("#sa-pending").toggle(res.pending > 0).text(res.pending > 0 ? "Reading history: " + n(res.pending) + " synchronizations left" : "");
+                        }
+                        $("#sa-updated").text("Last update: " + new Date().toLocaleTimeString());
+                    })
+                    .fail(function (xhr, textStatus) {
+                        if (textStatus === "abort") return;
+                        var msg = xhr.responseJSON && xhr.responseJSON.message ? xhr.responseJSON.message
+                            : (xhr.status === 0 ? "No answer from the server (network error or timeout)." : "The server answered with an error (HTTP " + xhr.status + ").");
+                        alertMsg(msg);
+                    })
+                    .always(function () { st.inflight = null; });
+            }
+
+            function reload() { st.start = 0; load(); }
+
+            function schedule() {
+                if (st.timer) clearInterval(st.timer);
+                st.timer = $("#sa-live").is(":checked") ? setInterval(function () { if (!document.hidden) load(); }, 60000) : null;
+            }
+
+            // ----- events -----
+            $("#sa-tabs").on("click", "a", function (e) {
+                e.preventDefault();
+                $("#sa-tabs a").removeClass("active"); $(this).addClass("active");
+                st.view = $(this).data("view");
+                st.sort = st.view === "journal" ? "revision" : "status"; st.dir = "desc";
+                $(".sa-journal").toggle(st.view === "journal"); $(".sa-not-journal").toggle(st.view !== "journal");
+                reload();
+            });
+            $("#sa-table thead").on("click", "th[data-sort]", function () {
+                var s = $(this).data("sort");
+                if (st.sort === s) st.dir = st.dir === "asc" ? "desc" : "asc"; else { st.sort = s; st.dir = s === "name" || s === "device" ? "asc" : "desc"; }
+                reload();
+            });
+            var typing = null;
+            $("#f-q").on("input", function () { clearTimeout(typing); typing = setTimeout(reload, 350); });
+            $("#f-dictionary, #f-period, #f-status, #f-role, #f-direction").on("change", reload);
+            $("#f-length").on("change", function () { st.length = Number($(this).val()); reload(); });
+            $("#p-prev").on("click", function () { st.start = Math.max(0, st.start - st.length); load(); });
+            $("#p-next").on("click", function () { st.start += st.length; load(); });
+            $("#sa-refresh").on("click", load);
+            $("#sa-live").on("change", schedule);
+            $("#sa-kpis").on("click", ".sa-kpi", function () {
+                var s = $(this).data("status");
+                if (st.view === "journal") $("#sa-tabs a[data-view=agents]").trigger("click");
+                $("#f-status").val($("#f-status").val() === s ? "" : s);
+                $(".sa-kpi").removeClass("active");
+                if ($("#f-status").val()) $(this).addClass("active");
+                reload();
+            });
+            $("#f-status").on("change", function () { $(".sa-kpi").removeClass("active"); if (this.value) $('.sa-kpi[data-status="' + this.value + '"]').addClass("active"); });
+            $("#sa-table").on("click", "[data-filter-user]", function () {
+                st.username = $(this).data("filter-user") + ""; st.device = "";
+                $("#sa-tabs a[data-view=journal]").trigger("click");
+            });
+            $("#sa-table").on("click", "[data-filter-device]", function () {
+                st.device = $(this).data("filter-device") + ""; st.username = "";
+                $("#sa-tabs a[data-view=journal]").trigger("click");
+            });
+            $("#f-chips").on("click", "[data-clear]", function () { st[$(this).data("clear")] = ""; reload(); });
+
+            $("#sa-export").on("click", function () {
+                window.location.href = URL_EXPORT + "?" + $.param(params({ start: 0, length: -1 }));
+            });
+
+            $("#sa-print-btn").on("click", function () {
+                var btn = $(this).prop("disabled", true);
+                $.ajax({ url: URL_DATA, data: params({ start: 0, length: -1 }), dataType: "json", timeout: 120000 })
+                    .done(function (res) {
+                        var f = [];
+                        if ($("#f-dictionary").val()) f.push("Dictionary: " + $("#f-dictionary option:selected").text());
+                        f.push("Period: " + $("#f-period option:selected").text());
+                        if (st.view !== "journal" && $("#f-status").val()) f.push("Status: " + $("#f-status option:selected").text());
+                        if (st.view !== "journal" && $("#f-role").val()) f.push("Role: " + $("#f-role option:selected").text());
+                        if ($("#f-q").val()) f.push("Search: " + $("#f-q").val());
+                        if (st.username) f.push("Account: " + st.username);
+                        if (st.device) f.push("Device: " + st.device);
+                        var title = { agents: "Agents", devices: "Devices", journal: "Synchronization journal" }[st.view];
+                        var html = "<h3>Sync Activity — " + title + "</h3><p>" + esc(new Date().toLocaleString()) + " · " + esc(f.join(" · ")) +
+                            (res.counters ? " · " + ["ok", "late", "silent", "never"].map(function (k) { return STATUS[k] + ": " + n(res.counters[k]); }).join(", ") : "") +
+                            (res.totalCapped ? " · first " + n(res.rows.length) + " rows" : "") + "</p><table><thead><tr>";
+                        COLS[st.view].forEach(function (c) { html += "<th>" + c[0] + "</th>"; });
+                        html += "</tr></thead><tbody>";
+                        res.rows.forEach(function (r) { html += "<tr><td>" + rowHtml(st.view, r, res.now).join("</td><td>") + "</td></tr>"; });
+                        $("#sa-print").html(html + "</tbody></table>");
+                        $("#sa-print .sa-edit").remove();
+                        window.print();
+                    })
+                    .fail(function () { alertMsg("Could not prepare the print view. Try again."); })
+                    .always(function () { btn.prop("disabled", false); });
+            });
+
+            // ----- settings -----
+            function loadSettings() {
+                return $.getJSON(URL_SETTINGS).done(function (res) {
+                    st.settings = res;
+                    var $d = $("#f-dictionary"), cur = $d.val();
+                    $d.find("option:not(:first)").remove();
+                    res.dictionaries.forEach(function (d) { $d.append($("<option>").val(d.id).text(d.label || d.name)); });
+                    $d.val(cur);
+                    var $r = $("#f-role"), curR = $r.val();
+                    $r.find("option:not(:first)").remove();
+                    res.roles.forEach(function (r) { $r.append($("<option>").val(r.id).text(r.name)); });
+                    $r.val(curR);
+                });
+            }
+
+            function splitDur(min) {
+                if (min % 1440 === 0) return [min / 1440, 1440];
+                if (min % 60 === 0) return [min / 60, 60];
+                return [min, 1];
+            }
+
+            if (CAN_EDIT) {
+                $("#sa-settings-btn").on("click", function () {
+                    loadSettings().done(function (res) {
+                        var s = res.settings, a = splitDur(s.late_minutes), b = splitDur(s.silent_minutes);
+                        $("#s-late-v").val(a[0]); $("#s-late-u").val(a[1]); $("#s-silent-v").val(b[0]); $("#s-silent-u").val(b[1]);
+                        var html = "";
+                        res.roles.forEach(function (r) {
+                            html += '<label class="mr-3"><input type="checkbox" class="s-role" value="' + r.id + '"' + (s.tracked_roles.indexOf(r.id) >= 0 ? " checked" : "") + '> ' + esc(r.name) + '</label>';
+                        });
+                        $("#s-roles").html(html);
+                        var $sd = $("#s-dict").empty().append('<option value="">Choose a dictionary…</option>');
+                        res.dictionaries.forEach(function (d) { $sd.append($("<option>").val(d.id).text(d.label || d.name)); });
+                        if (res.dictionaries.length === 1) { $sd.val(res.dictionaries[0].id).trigger("change"); }
+                        else { $("#s-fields").html('<span class="sa-muted">Choose a dictionary.</span>'); }
+                        $("#s-msg").empty();
+                        $("#sa-settings").modal("show");
+                    });
+                });
+                $("#s-save").on("click", function () {
+                    var roles = $(".s-role:checked").map(function () { return Number(this.value); }).get();
+                    var body = { late_minutes: Number($("#s-late-v").val()) * Number($("#s-late-u").val()),
+                                 silent_minutes: Number($("#s-silent-v").val()) * Number($("#s-silent-u").val()), tracked_roles: roles };
+                    $.ajax({ url: URL_SETTINGS, method: "POST", contentType: "application/json", data: JSON.stringify(body), dataType: "json" })
+                        .done(function () { $("#s-msg").html('<div class="alert alert-success py-1 mb-0">Saved.</div>'); reload(); })
+                        .fail(function (x) { $("#s-msg").html('<div class="alert alert-danger py-1 mb-0">' + esc(x.responseJSON && x.responseJSON.message || "Not saved.") + '</div>'); });
+                });
+                function renderFields(res) {
+                    var html = '<div class="sa-muted mb-2">' + (res.validated ? '<i class="fas fa-check text-success"></i> Checked by an administrator.'
+                        : '<i class="fas fa-magic"></i> Detected automatically — check and save to confirm.') + '</div>';
+                    ["code", "name", "phone", "supervisor"].forEach(function (role) {
+                        html += '<div class="sa-field-row"><label>' + ROLE_NAMES[role] + '</label><select class="form-control form-control-sm s-field" data-role="' + role + '"><option value="">— none —</option>';
+                        res.candidates.forEach(function (c) {
+                            var txt = c.name + " — " + (c.label || "") + (c.example ? "  (e.g. " + c.example + ")" : "") + (c.id ? "  [case id]" : "");
+                            html += '<option value="' + esc(c.name) + '"' + (res.fields[role] === c.name ? " selected" : "") + '>' + esc(txt) + '</option>';
+                        });
+                        html += '</select>' + (res.detected[role] && res.detected[role] === res.fields[role] && !res.validated ? ' <i class="fas fa-magic sa-muted" title="Detected automatically"></i>' : "") + '</div>';
+                    });
+                    if (!res.candidates.length) html = '<span class="sa-muted">This dictionary could not be read.</span>';
+                    else if (!res.detected.code && !res.detected.name && !res.detected.phone && !res.detected.supervisor && !res.validated)
+                        html = '<div class="alert alert-warning py-1">No agent variable found automatically in this dictionary. Choose them below if they exist; otherwise only the CSWeb account and the device name are shown.</div>' + html;
+                    $("#s-fields").html(html);
+                }
+                $("#s-dict").on("change", function () {
+                    if (!this.value) { $("#s-fields").html('<span class="sa-muted">Choose a dictionary.</span>'); return; }
+                    $("#s-fields").html('<span class="sa-muted">Reading the dictionary…</span>');
+                    $.getJSON(URL_FIELDS, { dictionary: this.value }).done(renderFields)
+                        .fail(function () { $("#s-fields").html('<span class="text-danger">Could not read this dictionary.</span>'); });
+                });
+                function postFields(body) {
+                    $.ajax({ url: URL_FIELDS, method: "POST", contentType: "application/json", data: JSON.stringify(body), dataType: "json" })
+                        .done(function (res) { renderFields(res); $("#s-msg").html('<div class="alert alert-success py-1 mb-0">Saved. Agent details are read again in the background.</div>'); setTimeout(reload, 1500); })
+                        .fail(function (x) { $("#s-msg").html('<div class="alert alert-danger py-1 mb-0">' + esc(x.responseJSON && x.responseJSON.message || "Not saved.") + '</div>'); });
+                }
+                $("#s-fields-save").on("click", function () {
+                    if (!$("#s-dict").val()) return;
+                    var fields = {};
+                    $(".s-field").each(function () { fields[$(this).data("role")] = this.value || null; });
+                    postFields({ dictionary: Number($("#s-dict").val()), fields: fields });
+                });
+                $("#s-fields-reset").on("click", function () {
+                    if (!$("#s-dict").val()) return;
+                    postFields({ dictionary: Number($("#s-dict").val()), reset: true });
+                });
+                $("#sa-table").on("click", ".sa-edit", function (e) {
+                    e.stopPropagation();
+                    $("#d-id").text($(this).data("device")); $("#d-label").val($(this).data("label")); $("#d-msg").empty();
+                    $("#sa-device").modal("show");
+                });
+                $("#d-save").on("click", function () {
+                    $.ajax({ url: URL_DEVICE, method: "POST", contentType: "application/json", dataType: "json",
+                             data: JSON.stringify({ device: $("#d-id").text(), label: $("#d-label").val() }) })
+                        .done(function () { $("#sa-device").modal("hide"); load(); })
+                        .fail(function (x) { $("#d-msg").html('<div class="alert alert-danger py-1 mb-0">' + esc(x.responseJSON && x.responseJSON.message || "Not saved.") + '</div>'); });
+                });
+            }
+
+            // Open on a given tab / filter: ?view=devices&status=silent
+            var qs = new URLSearchParams(window.location.search);
+            if (qs.get("status")) { $("#f-status").val(qs.get("status")).trigger("change"); }
+            loadSettings().always(function () {
+                if (qs.get("view") && qs.get("view") !== "agents") $('#sa-tabs a[data-view="' + qs.get("view") + '"]').trigger("click"); else load();
+            });
+            schedule();
+        });
+    </script>
+{% endblock %}
