@@ -1,0 +1,246 @@
+import { Callout } from 'nextra/components'
+
+# Suivre les synchronisations des agents (Sync Activity)
+
+Qui a synchronisé, avec quel appareil, et quand : la page **Sync Activity** répond en
+un écran à la question du superviseur « qui dois-je appeler aujourd'hui ? ». Elle
+arrive en **8.0.19 / 8.1.25**.
+
+<Callout type="info">
+**Aucun breakout nécessaire.** La page lit l'historique que CSWeb enregistre à chaque
+synchronisation (`cspro_sync_history`). Elle fonctionne dès la première
+synchronisation, en Docker comme sur cPanel. Le **Sync Report**, lui, compte les cases
+par zone géographique à partir des tables de breakout : ce sont deux pages
+différentes.
+</Callout>
+
+## Accès
+
+Menu **Sync Activity**, sous Sync Report et Map Report.
+
+| Action | Permission |
+|---|---|
+| Voir la page, filtrer, exporter, imprimer | Rapports (`ROLE_REPORTS_ALL` en 8.0, `reports.read` en 8.1) |
+| Régler les seuils, les rôles suivis, les variables agent, nommer un appareil | Paramètres (`ROLE_SETTINGS_ALL` en 8.0, `settings.write` en 8.1) |
+
+## Les statuts de couleur
+
+Chaque agent et chaque appareil a un statut, calculé d'après sa dernière
+synchronisation :
+
+| Statut | Par défaut | Signification |
+|---|---|---|
+| 🟢 **Up to date** (à jour) | dernière synchronisation il y a moins de **24 h** | rien à faire |
+| 🟠 **Late** (en retard) | entre **24 h** et **3 jours** | à relancer |
+| 🔴 **Silent** (silencieux) | **3 jours** ou plus | à appeler en priorité |
+| ⚪ **Never synced** (jamais synchronisé) | compte sans aucune synchronisation | compte jamais utilisé sur le terrain |
+
+Les quatre **compteurs** en haut de la page donnent le total de chaque statut. Un clic
+sur un compteur filtre la liste ; un second clic retire le filtre. Les seuils se
+règlent dans la page : voir [Réglages](#réglages).
+
+La liste est triée par défaut du plus urgent au moins urgent : jamais synchronisés,
+silencieux, en retard, à jour ; dans chaque statut, la synchronisation la plus
+ancienne en premier.
+
+## Les trois onglets
+
+### Agents
+
+Une ligne par compte CSWeb :
+
+- **Agent** : nom complet et rôle du compte. Un clic ouvre le Journal de cet agent.
+- **Contact** : téléphone et e-mail du compte (menu **Users**), puis, avec l'icône
+  📋, les informations **déclarées dans le questionnaire** : nom, code agent,
+  téléphone et superviseur, lus dans la dernière case envoyée. Voir
+  [Contact de l'agent](#contact-de-lagent).
+- **Last sync** : il y a combien de temps, et la date exacte.
+- **Last device** : dernier appareil utilisé (son nom s'il en a un), et le nombre
+  d'autres appareils.
+- **Dictionaries**, **Syncs** et **Cases** : dictionnaires synchronisés, nombre de
+  synchronisations et de cases envoyées sur la **période** choisie.
+
+Deux signalements :
+
+- ⚠️ **account used by several agents?** : les dernières cases de ce compte déclarent
+  des agents différents. C'est le cas typique d'un compte partagé par une équipe :
+  le compte ne dit plus qui a synchronisé.
+- **no CSWeb account** : le compte a synchronisé mais n'existe plus dans **Users**.
+
+### Devices
+
+Une ligne par appareil (identifiant CSPro) : statut, dernière synchronisation,
+dernier agent et son téléphone, informations déclarées dans le questionnaire,
+nombre de comptes. 👥 **shared device** signale un appareil utilisé par plusieurs
+comptes.
+
+### Journal
+
+Les synchronisations elles-mêmes, de la plus récente à la plus ancienne : date,
+agent, appareil, dictionnaire, sens (**Send**, **Receive**, **Send + receive**) et
+nombre de cases écrites. Un clic sur un agent ou un appareil, dans n'importe quel
+onglet, ouvre le Journal filtré sur lui ; la pastille au-dessus du tableau retire ce
+filtre.
+
+## Rechercher, filtrer, trier
+
+- **Recherche** : nom, compte, téléphone, e-mail, code agent, nom déclaré,
+  superviseur, identifiant ou nom d'appareil, dictionnaire.
+- **Filtres** : dictionnaire, période (aujourd'hui, 7 jours, 30 jours, tout),
+  statut, rôle ; dans le Journal, le sens de synchronisation.
+- **Tri** : clic sur un en-tête de colonne, second clic pour inverser.
+- **Pagination** : 25, 50 ou 100 lignes.
+
+La période ne change que les colonnes **Syncs** et **Cases** : le statut dépend
+toujours de la dernière synchronisation, quelle que soit la période.
+
+Avec un filtre **dictionnaire**, le statut et la dernière synchronisation ne tiennent
+compte que de ce dictionnaire : un agent qui synchronise le ménage mais pas les
+décès apparaît silencieux sur le dictionnaire des décès.
+
+La page se met à jour seule **toutes les minutes** (case **Auto-refresh**), et
+s'arrête quand l'onglet du navigateur n'est pas affiché.
+
+## Exporter et imprimer
+
+- **Export CSV** : la vue en cours, avec ses filtres et son tri, toutes les lignes.
+  Le fichier s'ouvre directement dans Excel (UTF-8, séparateur `;`). Le Journal est
+  limité aux 100 000 synchronisations les plus récentes du filtre.
+- **Print / PDF** : une mise en page d'impression (paysage) avec le titre, la date,
+  les filtres appliqués et les compteurs. Dans la fenêtre d'impression, choisissez
+  **Enregistrer en PDF**. Jusqu'à 5 000 lignes.
+
+## Contact de l'agent
+
+Deux sources, affichées côte à côte :
+
+1. **Le compte CSWeb** : prénom, nom, téléphone et e-mail saisis dans **Users**.
+   Fiable si chaque agent a son propre compte et que sa fiche est remplie.
+2. **Le questionnaire** : la plupart des applications de recensement et d'enquête
+   contiennent le code, le nom ou le téléphone de l'agent et le superviseur. CSWeb
+   les lit dans la **dernière case envoyée** par chaque compte et chaque appareil,
+   sans breakout.
+
+### Détection automatique des variables
+
+Chaque concepteur nomme ses variables à sa façon. CSWeb trouve lui-même celles de
+l'agent, en croisant pour chaque variable :
+
+- **le nom et le libellé**, en français, anglais, portugais et espagnol, abréviations
+  comprises : `ENQ`, `ENQUETEUR`, `AR`, `AGENT`, `INTERVIEWER`, `ENUMERATOR`,
+  `SUP`, `CHEF_EQUIPE`, `CE`, `TEL`, `PHONE`, `NOM`, `NAME`… Le libellé compte autant
+  que le nom : `V105` « Nom de l'agent recenseur » est trouvée ;
+- **la place dans le dictionnaire** : identifiants de la case et variables
+  d'identification, qui n'apparaissent qu'une fois. Celles d'un tableau (membres du
+  ménage) sont écartées ;
+- **les étiquettes de modalités** : un code enquêteur avec une liste
+  `012 = Awa Diop` donne le nom de l'agent même s'il n'est jamais saisi ;
+- **les valeurs des dernières cases** : 8 à 15 chiffres pour un téléphone, du texte
+  pour un nom.
+
+Le téléphone ou le nom du **répondant** (« Téléphone du chef de ménage ») n'est
+jamais retenu : la variable doit désigner l'agent ou le superviseur.
+
+Quand le dictionnaire change (nouvelle version de l'application), CSWeb refait la
+détection. Les choix validés par un administrateur sont conservés tant que la
+variable existe.
+
+### Vérifier ou corriger
+
+**Settings** › *Agent details in the questionnaire* › choisir le dictionnaire :
+
+- les variables trouvées sont présélectionnées, avec leur libellé et un exemple de
+  valeur, par exemple `Q07 — Numéro de téléphone de l'enquêteur (e.g. 770000002)` ;
+- **Save variables** valide le choix ; **Back to automatic detection** revient à la
+  détection.
+
+Tant que personne n'a validé, la page utilise déjà ce que CSWeb a trouvé. Après un
+changement, les informations sont relues en arrière-plan en une ou deux minutes.
+
+<Callout type="warning">
+**Si le questionnaire ne contient rien sur l'agent**, le panneau l'indique (« No agent
+variable found automatically ») et la page n'affiche que le compte CSWeb et le nom de
+l'appareil. Pour les prochaines enquêtes, ajoutez au moins le **code agent** dans
+l'identification, idéalement avec une liste de modalités « code = nom ».
+</Callout>
+
+## Nommer un appareil
+
+CSPro n'envoie qu'un identifiant d'appareil (32 caractères). Un administrateur peut
+lui donner un nom lisible : icône ✏️ à côté de l'appareil, par exemple
+« Tablette 12 – Kaolack ». Le nom est cherchable et apparaît dans les exports.
+Laisser le champ vide supprime le nom.
+
+## Réglages
+
+**Settings** (permission Paramètres) :
+
+| Réglage | Par défaut | Exemple |
+|---|---|---|
+| **Late after** (en retard après) | 24 heures | recensement : 30 minutes ou 2 heures |
+| **Silent after** (silencieux après) | 3 jours | recensement : 4 heures ; enquête longue : 7 jours |
+| **Tracked roles** (rôles suivis) | tous sauf Administrator (8.0) ; sauf Administrator et Developer (8.1) | cocher le rôle « Enquêteur » seulement |
+| Variables agent par dictionnaire | détection automatique | voir plus haut |
+| Nom des appareils | aucun | « Tablette 12 – Kaolack » |
+
+Les seuils s'expriment en minutes, heures ou jours. Les réglages sont **enregistrés en
+base** et partagés par tous les utilisateurs : **aucune variable d'environnement**.
+
+Les **rôles suivis** décident des comptes listés dans l'onglet Agents et comptés comme
+« jamais synchronisés ». Ainsi, les comptes d'administration ou de test ne faussent
+pas les compteurs. Le Journal, lui, montre toutes les synchronisations.
+
+## Sur le tableau de bord
+
+**Breakout Health** affiche en haut une bande **Agents** : à jour, en retard,
+silencieux, jamais synchronisés. Chaque nombre ouvre Sync Activity filtré sur ce
+statut.
+
+## Fonctionnement et performances
+
+- CSWeb **lit l'historique au fur et à mesure** : à chaque passage, seulement les
+  synchronisations ajoutées depuis le précédent. Il les regroupe dans de petites
+  tables (`cspro_sync_activity_*`). La page lit ces tables, et sa vitesse ne dépend
+  donc pas de la taille de l'historique.
+- Le passage se fait **chaque minute par le planificateur** (cron du conteneur, ou
+  cron `csweb:scheduler-run` sur cPanel) et à chaque chargement de la page.
+- Au premier passage sur un gros historique, la lecture prend quelques secondes à
+  quelques minutes. La page affiche « Reading history: … synchronizations left »
+  pendant ce temps.
+- Des **index** sont ajoutés à `cspro_sync_history` (compte, appareil, date), sans
+  bloquer les synchronisations. Ils accélèrent aussi la recherche de la dernière
+  synchronisation d'un appareil que CSWeb fait à chaque synchronisation. Sur un
+  historique de plus de 300 000 lignes, c'est le planificateur qui les crée, pas la
+  page.
+
+Ordre de grandeur mesuré sur 500 000 synchronisations, 2 000 agents et 2 500
+appareils : page Agents en 0,1 à 0,5 s, Journal filtré en moins de 0,05 s,
+mise à jour après de nouvelles synchronisations en 0,03 s.
+
+## Limites
+
+- **Seules les synchronisations réussies** sont enregistrées par CSWeb. Une tentative
+  qui échoue (réseau, mot de passe) n'apparaît pas.
+- **Le nom et le modèle de l'appareil** ne sont pas envoyés par CSPro : d'où le nom
+  saisi à la main.
+- **Les informations du questionnaire** sont celles que l'agent a saisies. Un numéro
+  mal tapé reste mal tapé.
+- **Le nombre de cases** compte les cases écrites par chaque synchronisation. Une case
+  renvoyée plus tard (après correction) compte de nouveau dans la synchronisation
+  suivante.
+- **Un compte partagé** par plusieurs agents empêche de savoir qui a synchronisé :
+  donnez un compte par agent.
+- **Les heures** sont celles du serveur (`APP_TIMEZONE`).
+
+## Dépannage
+
+| Symptôme | Cause et solution |
+|---|---|
+| Un agent n'apparaît pas | Son rôle n'est pas suivi (**Settings › Tracked roles**), ou il n'a aucun compte CSWeb et n'a jamais synchronisé. |
+| Un administrateur apparaît comme agent | Décochez son rôle dans **Tracked roles**. |
+| La colonne 📋 est vide | Aucune variable agent trouvée dans ce dictionnaire, ou l'agent n'a encore envoyé aucune case (synchronisations en réception seule). Vérifiez dans **Settings**. |
+| Mauvaise variable détectée | **Settings** › dictionnaire › choisissez la bonne variable › **Save variables**. |
+| « Reading history » ne diminue pas | Le planificateur ne tourne pas : vérifiez le cron (`csweb:scheduler-run`), voir [Web Scheduler](/guides/admin/scheduler). La page avance quand même un peu à chaque chargement. |
+| L'appareil n'a qu'un identifiant | Donnez-lui un nom avec l'icône ✏️. |
+
+Voir aussi [Sync Report vide sans breakout](/reference/troubleshooting/errors#ui-003-sync-report---no-dictionary-has-breakout-data-for-this-report-yet-).

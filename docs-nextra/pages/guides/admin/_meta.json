@@ -1,5 +1,6 @@
 {
   "users": "Gestion des Utilisateurs",
+  "sync-activity": "Suivi des synchronisations (Sync Activity)",
   "dictionaries": "Gestion des Dictionnaires",
   "scheduler": "Web Scheduler",
   "backup": "Backup Automatique",

@@ -504,6 +504,30 @@ breakout du dictionnaire est MySQL / MariaDB, sur le serveur des métadonnées.
 **Solution** : pour un breakout vers PostgreSQL ou SQL Server, suivre l'avancement
 dans **Breakout Health**, qui fonctionne avec tous les types de base.
 
+### UI-003: Sync Report : « No dictionary has breakout data for this report yet »
+
+**Cause** : le Sync Report compte les cases par zone géographique dans les tables de
+breakout. Sans breakout configuré et lancé vers une base MySQL / MariaDB, il n'a rien
+à afficher. Jusqu'à 8.0.18 / 8.1.24, le message était « To view report add a
+configuration and process the cases », en rouge.
+
+**Solution** :
+- pour ce rapport : ajoutez un breakout dans **Settings › Data**, puis lancez-le
+  (▶ dans Breakout Health) ;
+- pour savoir **qui a synchronisé, avec quel appareil et quand**, sans breakout :
+  [Sync Activity](/guides/admin/sync-activity).
+
+### UI-004: Sync Activity : un agent n'apparaît pas, ou sans contact
+
+| Symptôme | Cause et solution |
+|---|---|
+| L'agent est absent | Son rôle n'est pas suivi : **Sync Activity › Settings › Tracked roles**. Par défaut, Administrator (et Developer en 8.1) ne sont pas suivis. |
+| Colonne 📋 vide | Aucune variable agent trouvée dans le dictionnaire, ou aucune case envoyée par l'agent. **Settings › Agent details in the questionnaire** pour choisir les variables. |
+| « account used by several agents? » | Les dernières cases du compte déclarent des agents différents : compte partagé. Donnez un compte par agent. |
+| « Reading history: … left » ne diminue pas | Le cron `csweb:scheduler-run` ne tourne pas : voir [Web Scheduler](/guides/admin/scheduler). |
+
+Détails : [Suivi des synchronisations](/guides/admin/sync-activity#dépannage).
+
 ## Erreurs Docker
 
 ### DCK-001: Port Already in Use
