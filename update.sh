@@ -37,6 +37,7 @@ die()  { printf '\033[1;31mxx \033[0m %s\n' "$*" >&2; exit 1; }
 [ -f VERSION ] && [ -f docker-compose.yml ] || die "Run this from the CSWeb folder (VERSION and docker-compose.yml not found)."
 [ -f .env ] || die "No .env file: install CSWeb first (cp .env.example .env, then fill it in)."
 command -v docker >/dev/null || die "docker is not installed."
+docker info >/dev/null 2>&1 || die "Docker is not running: start it (Docker Desktop, or 'systemctl start docker'), then run again. Nothing was changed."
 command -v git >/dev/null || die "git is not installed."
 
 GHCR_FILE=docker-compose.ghcr.yml
@@ -128,10 +129,12 @@ cp .env "$backup"
 say "Updating to ${label}"
 git checkout --quiet "$ref"
 sync_env
-start_csweb "$image_tag"
+# A failed build is rolled back like a version that does not answer.
+started=1
+start_csweb "$image_tag" || started=0
 
-say "Checking that CSWeb answers…"
-if healthy; then
+if [ "$started" = 1 ]; then say "Checking that CSWeb answers…"; fi
+if [ "$started" = 1 ] && healthy; then
     say "Done: CSWeb $(cat VERSION) is running (previous .env kept in ${backup})."
     docker compose ps csweb
     exit 0

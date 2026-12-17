@@ -24,6 +24,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 - **update.sh**: `./update.sh edge` also works in a clone of a single tag (`git clone -b v8.0.x --depth 1`): the branch is fetched first.
 
 
+- **update.sh**: stops before changing anything when Docker is not running, and rolls back when the build fails (the code stayed on the new version without CSWeb being rebuilt).
 ### Removed
 
 - Copy of the documentation sources (`docs-nextra/`) and its deployment workflow: it was not used here and had become outdated. The documentation lives on the `master` branch and at https://bounadrame.github.io/csweb-community/ ; a clone of a version is lighter and holds only CSWeb.
