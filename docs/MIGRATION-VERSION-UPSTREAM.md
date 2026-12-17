@@ -123,7 +123,7 @@ Rebaser les migrations Community sur `CommunitySchemaInstaller`.
 
 `docker compose up`, setup, puis **synchronisation depuis un CSPro réel**.
 Tant que ce dernier test n'est pas passé, la version reste en `beta` dans
-`docs-nextra/versions.json`.
+`docs-nextra/versions.json` (branch `master`).
 
 ---
 

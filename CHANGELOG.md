@@ -37,6 +37,10 @@ _Nothing yet._
 
 - **Sync Activity**: agents directories stayed empty ("0 agents"), projects were not linked and agent details were not read when a dictionary carried its value sets in an older form (`Call to a member function getValuePairs() on array`). Such value sets are now skipped, and a directory that cannot be read no longer stops the others.
 - **update.sh**: `./update.sh edge` also works in a clone of a single tag (`git clone -b v8.0.x --depth 1`): the branch is fetched first.
+
+### Removed
+
+- Copy of the documentation sources (`docs-nextra/`) and its deployment workflow: it was not used here and had become outdated. The documentation lives on the `master` branch and at https://bounadrame.github.io/csweb-community/ ; a clone of a version is lighter and holds only CSWeb.
 ---
 
 ## [8.1.27] - 2026-12-17 (branch `8.1.x`)
