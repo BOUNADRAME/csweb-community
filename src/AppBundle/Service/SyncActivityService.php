@@ -789,7 +789,7 @@ class SyncActivityService {
             $phoneLike = $filled ? count(array_filter($values, fn($v) => preg_match('/^\+?[\d\s.\-()]{8,20}$/', $v) && strlen(preg_replace('/\D/', '', $v)) >= 8 && strlen(preg_replace('/\D/', '', $v)) <= 15)) / $filled : 0;
             $textLike = $filled ? count(array_filter($values, fn($v) => preg_match('/\p{L}{2,}/u', $v))) / $filled : 0;
             $distinct = $filled ? count(array_unique($values)) / $filled : 1;
-            $bonus = ($c['id'] ? 2 : 0) + ($filled ? 1 : 0) - (!empty($c['repeated']) ? 2 : 0);
+            $bonus = ($c['id'] ? 2 : 0) + ($filled ? 1 : 0) - (!empty($c['repeated']) ? 1 : 0);
 
             // Agent / supervisor phone: never a respondent's phone.
             if ($isPhone && ($agent || $sup) && !$sup) {
@@ -834,6 +834,12 @@ class SyncActivityService {
      *
      * @return array{fields: array<string,?string>, validated:bool, detected: array<string,?string>}
      */
+    /**
+     * Version of the detection rules. A detection saved by older rules is
+     * redone after an update, so improvements reach existing servers.
+     */
+    private const DETECTION_RULES = 2;
+
     public function effectiveFields(int $dictId): array {
         $loaded = $this->loadDictionary($dictId);
         $none = array_fill_keys(self::FIELD_ROLES, null);
@@ -842,14 +848,14 @@ class SyncActivityService {
         }
         $key = 'fields:' . $dictId;
         $saved = $this->getSetting($key, []);
-        if (($saved['hash'] ?? null) !== $loaded['hash'] || !isset($saved['detected'])) {
+        if (($saved['hash'] ?? null) !== $loaded['hash'] || !isset($saved['detected']) || ($saved['rules'] ?? 1) !== self::DETECTION_RULES) {
             $detected = array_map(fn($r) => $r['item'], $this->detectFields($dictId));
             $cands = $this->candidateItems($loaded['dict']);
             $validated = [];
             foreach (($saved['validated_fields'] ?? []) as $role => $item) {
                 $validated[$role] = ($item !== null && isset($cands[strtoupper($item)])) ? strtoupper($item) : null;
             }
-            $saved = ['hash' => $loaded['hash'], 'detected' => $detected,
+            $saved = ['hash' => $loaded['hash'], 'rules' => self::DETECTION_RULES, 'detected' => $detected,
                       'validated' => (bool) ($saved['validated'] ?? false) && $validated, 'validated_fields' => $validated];
             $this->putSetting($key, $saved);
             $this->pdo->perform('DELETE FROM `' . self::T_CONTACTS . '` WHERE `dictionary_id` = :d', ['d' => $dictId]);
@@ -888,6 +894,7 @@ class SyncActivityService {
         $saved = $this->getSetting($key, []);
         $saved['validated'] = false;
         $saved['validated_fields'] = [];
+        unset($saved['detected']); // detect again with the current values
         $this->putSetting($key, $saved);
         $this->pdo->perform('DELETE FROM `' . self::T_CONTACTS . '` WHERE `dictionary_id` = :d', ['d' => $dictId]);
     }
