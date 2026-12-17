@@ -21,10 +21,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 ### Added
 
-- **Releases and updates.** `update.sh <version>` updates a Docker server
-  (published image or build on the server) and goes back to the previous
-  version when CSWeb does not answer within 3 minutes; it only recreates the
-  csweb container. Every push to the branch publishes a `X.Y-edge` image for a
+- **Releases and updates.** `update.sh <version>` is the standard update of a
+  Docker server, as with the tags: fetches the tags, checks out the release,
+  completes `.env` automatically with the variables the version adds (existing
+  values untouched), rebuilds and recreates only the csweb container, and puts
+  the previous version (code and `.env`) back when CSWeb does not answer within
+  3 minutes. Servers that chose the published image download it instead. First
+  time: `git fetch origin && git show origin/<line>.x:update.sh | bash -s <version>`. Every push to the branch publishes a `X.Y-edge` image for a
   test server. A Release workflow (Actions › Release) turns the Unreleased
   part of this changelog into the next version, with tag, GitHub Release notes
   and images.
