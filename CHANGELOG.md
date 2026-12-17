@@ -41,6 +41,7 @@ _Nothing yet._
 ### Removed
 
 - Copy of the documentation sources (`docs-nextra/`) and its deployment workflow: it was not used here and had become outdated. The documentation lives on the `master` branch and at https://bounadrame.github.io/csweb-community/ ; a clone of a version is lighter and holds only CSWeb.
+
 ---
 
 ## [8.1.27] - 2026-12-17 (branch `8.1.x`)
