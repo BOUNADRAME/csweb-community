@@ -19,6 +19,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+---
+
+## [8.0.21] - 2026-12-17 (branch `8.0.x`)
+
 ### Added
 
 - **Releases and updates.** `update.sh <version>` is the standard update of a
