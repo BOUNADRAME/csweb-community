@@ -24,9 +24,7 @@
 > installee sur vos tablettes **avant** de choisir.
 >
 > La ligne 8.1 couvre CSPro 8.1 : portage complet, breakout valide sur MySQL et
-> PostgreSQL, installation et synchronisation validees sur hebergement mutualise
-> cPanel (PHP 8.3, MariaDB 10.6). Paquet pret a deposer et guide :
-> `tools/build-cpanel-package.sh` et `tools/cpanel/INSTALL-cPanel.pdf`.
+> PostgreSQL, deploiement Docker.
 >
 > Details : [Choisir 8.0 ou 8.1](https://bounadrame.github.io/csweb-community/getting-started/choose-version)
 

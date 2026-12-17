@@ -58,6 +58,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   name variables as the agent's; access codes, tablet, profile, country, site,
   training, active flag and last sync variables are never taken.
 
+
+### Removed
+
+- The ready-to-upload cPanel zip and its tooling (`tools/build-cpanel-package.sh`,
+  `tools/cpanel/`, `build/cpanel/`). CSWeb Community is deployed with Docker.
+  Zips already attached to past GitHub releases stay there.
+
 ---
 
 ## [8.1.26] - 2026-12-16 (branch `8.1.x`)
