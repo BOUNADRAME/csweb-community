@@ -43,3 +43,7 @@ node_modules/
 # Screenshots for documentation (local only, not versioned)
 screenshots/
 .env.before-update
+
+# Personal notes and .env copies of a local install
+LOCAL.md
+.env.*.bak
