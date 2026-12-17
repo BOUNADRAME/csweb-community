@@ -1,7 +1,9 @@
 name: Publish Docker image
 
-# Publishes the CSWeb Community image to the GitHub Container Registry when a
-# release tag (vX.Y.Z) is pushed.
+# Publishes the CSWeb Community image to the GitHub Container Registry:
+#   - for every release tag (vX.Y.Z), pushed by hand or by the Release workflow;
+#   - for every push to a release branch (8.0.x, 8.1.x), as X.Y-edge: the
+#     image of the test server, to validate before a release.
 #
 # Tags written, for v8.0.18 for example:
 #   ghcr.io/<owner>/csweb-community:8.0.18   fixed: use it in production
@@ -14,6 +16,8 @@ name: Publish Docker image
 on:
   push:
     tags: [ 'v8.*' ]
+    branches: [ '8.0.x', '8.1.x' ]
+    paths-ignore: [ '**.md', 'docs/**', 'docs-nextra/**' ]
   workflow_dispatch:
     inputs:
       tag:
@@ -38,6 +42,15 @@ jobs:
         id: rel
         run: |
           tag="${{ github.event.inputs.tag || github.ref_name }}"
+          # Push to a release branch: edge image of that line.
+          if [[ "$tag" =~ ^([0-9]+)\.([0-9]+)\.x$ ]]; then
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "edge=true" >> "$GITHUB_OUTPUT"
+            echo "line=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+            echo "version=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}-edge" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "edge=false" >> "$GITHUB_OUTPUT"
           if ! [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
             echo "::error::'$tag' is not a release tag (vX.Y.Z)"; exit 1
           fi
@@ -56,6 +69,14 @@ jobs:
           image="ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/csweb-community"
           tag="${{ steps.rel.outputs.tag }}"
           line="${{ steps.rel.outputs.line }}"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ "${{ steps.rel.outputs.edge }}" = "true" ]; then
+            short=$(git rev-parse --short HEAD)
+            tags="${image}:${line}-edge,${image}:${line}-edge-${short}"
+            echo "list=$tags" >> "$GITHUB_OUTPUT"
+            echo "Publishing (test server): $tags — $(cat VERSION)+$short" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           git fetch --tags --force --quiet origin
           newest_in_line=$(git tag -l "v${line}.*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
           newest_overall=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
@@ -63,7 +84,6 @@ jobs:
           [ "$tag" = "$newest_in_line" ] && tags="${tags},${image}:${line}"
           [ "$tag" = "$newest_overall" ] && tags="${tags},${image}:latest"
           echo "list=$tags" >> "$GITHUB_OUTPUT"
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Publishing: $tags" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: docker/setup-buildx-action@v3

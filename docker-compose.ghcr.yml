@@ -10,6 +10,9 @@
 #
 # Or once in .env:  COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml
 #
+# Test server: CSWEB_IMAGE_TAG=8.0-edge (newest commit of the line).
+# ./update.sh <version> updates either way, with rollback.
+#
 # CSWEB_IMAGE_TAG: a fixed version in production (8.0.18), so you choose when
 # to update and can go back; "8.0" follows the newest 8.0.x release.
 services:
