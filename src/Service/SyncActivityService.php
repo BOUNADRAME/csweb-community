@@ -552,17 +552,21 @@ class SyncActivityService {
         $level = $levels[0];
         $pos = 0;
         foreach ($level->getIdItems() ?? [] as $item) {
-            $out[strtoupper($item->getName())] = ['item' => $item, 'record' => null, 'id' => true, 'label' => self::utf8((string) $item->getLabel()), 'position' => $pos++];
+            $out[strtoupper($item->getName())] = ['item' => $item, 'record' => null, 'id' => true, 'repeated' => false, 'label' => self::utf8((string) $item->getLabel()), 'position' => $pos++];
         }
-        foreach ($level->getRecords() ?? [] as $record) {
-            if ((int) $record->getMaxRecords() !== 1) {
-                continue;
-            }
+        // Records that occur once first; then records allowed to repeat (a
+        // registry record declared with several occurrences but filled once):
+        // their first occurrence is read.
+        $records = $level->getRecords() ?? [];
+        usort($records, fn($a, $b) => ((int) $a->getMaxRecords() === 1 ? 0 : 1) <=> ((int) $b->getMaxRecords() === 1 ? 0 : 1));
+        foreach ($records as $record) {
+            $repeated = (int) $record->getMaxRecords() !== 1;
             foreach ($record->getItems() ?? [] as $item) {
                 if ((int) $item->getOccurrences() > 1) {
                     continue;
                 }
-                $out[strtoupper($item->getName())] ??= ['item' => $item, 'record' => strtoupper($record->getName()), 'id' => false, 'label' => self::utf8((string) $item->getLabel()), 'position' => $pos++];
+                $out[strtoupper($item->getName())] ??= ['item' => $item, 'record' => strtoupper($record->getName()), 'id' => false,
+                    'repeated' => $repeated, 'label' => self::utf8((string) $item->getLabel()), 'position' => $pos++];
             }
         }
         return $out;
@@ -592,7 +596,7 @@ class SyncActivityService {
         'INTERVIEWER', 'INTERV', 'INTVW', 'ENUMERATOR', 'ENUM', 'OPERATEUR', 'OPERATOR', 'COLLECTEUR', 'ENTREVISTADOR', 'ENTREVISTADORA',
         'RECENSEADOR', 'INQUIRIDOR', 'ENCUESTADOR', 'INT', 'ENQR', 'EMPADRONADOR',
         // Login dictionaries of CSPro applications: USER_LOGIN, USER_NAME, USER_PHONE…
-        'USER', 'USR', 'UTILISATEUR', 'LOGIN', 'USAGER'];
+        'USER', 'USERS', 'USR', 'UTILISATEUR', 'UTILISATEURS', 'LOGIN', 'USAGER', 'AGENTS'];
     private const W_SUPERVISOR = ['SUP', 'SUPERV', 'SUPERVISEUR', 'SUPERVISEURE', 'SUPERVISOR', 'SUPERVISORA', 'CHEF', 'CE', 'CONTROLEUR',
         'CONTROLLER', 'CONTROLADOR', 'TEAMLEADER', 'TL', 'LEADER', 'CHEFEQUIPE'];
     private const W_NAME = ['NOM', 'NAME', 'NOME', 'PRENOM', 'PRENOMS', 'FULLNAME'];
@@ -606,7 +610,9 @@ class SyncActivityService {
         'NBRE', 'NOMBRE', 'NB', 'NBR', 'TOTAL', 'COUNT', 'EFFECTIF',
         'TYPE', 'STATUT', 'STATUS', 'ETAT', 'DATE', 'HEURE', 'TIME', 'LAST', 'DERNIERE', 'CONNEXION', 'CONNECT', 'LASTCONNECT',
         'ZONE', 'REGION', 'DEPARTMENT', 'DEPARTEMENT', 'COMMUNE', 'INFO', 'EMAIL', 'MAIL', 'ADRESSE', 'ADDRESS',
-        'FORMATEUR', 'TRAINER', 'MENAGE', 'HOUSEHOLD', 'REPONDANT', 'RESPONDENT', 'ENQUETE', 'CM'];
+        'FORMATEUR', 'TRAINER', 'MENAGE', 'HOUSEHOLD', 'REPONDANT', 'RESPONDENT', 'ENQUETE', 'CM',
+        'ACCES', 'ACCESS', 'TABLETTE', 'TABLET', 'DEVICE', 'APPAREIL', 'FORMATION', 'SYNCHRO', 'SYNC', 'ACTIF', 'ACTIVE',
+        'PAYS', 'COUNTRY', 'UTE', 'SITE', 'PROFIL', 'PROFILE', 'ROLE'];
     private const W_PHONE = ['TEL', 'TELEPHONE', 'TELEFONE', 'TELEFONO', 'PHONE', 'PORTABLE', 'CELL', 'CELLULAR', 'MOBILE', 'GSM', 'CONTACT', 'CEL'];
 
     private static function has(array $tokens, array $words): bool {
@@ -715,10 +721,16 @@ class SyncActivityService {
             return $result;
         }
         $samples = $this->sampleCases($dictId);
+        // A dictionary whose name or label is about agents / users (a registry
+        // such as PRAPS2_UTILISATEURS "agents et superviseurs"): its code and
+        // name variables are the agent's even without "agent" in their names.
+        $dict = $loaded['dict'];
+        $dictTokens = self::tokens((string) $dict->getName(), self::utf8((string) $dict->getLabel()));
+        $registry = self::has($dictTokens, self::W_AGENT);
         foreach ($cands as $name => $c) {
           try {
             $t = self::tokens($name, $c['label']);
-            $agent = self::has($t, self::W_AGENT) || self::labelMentionsAgent($c['label']);
+            $agent = self::has($t, self::W_AGENT) || self::labelMentionsAgent($c['label']) || $registry;
             $sup = self::has($t, self::W_SUPERVISOR) || self::labelMentionsSupervisor($c['label']);
             $isName = self::has($t, self::W_NAME);
             $isCode = self::has($t, self::W_CODE);
@@ -740,7 +752,7 @@ class SyncActivityService {
             $phoneLike = $filled ? count(array_filter($values, fn($v) => preg_match('/^\+?[\d\s.\-()]{8,20}$/', $v) && strlen(preg_replace('/\D/', '', $v)) >= 8 && strlen(preg_replace('/\D/', '', $v)) <= 15)) / $filled : 0;
             $textLike = $filled ? count(array_filter($values, fn($v) => preg_match('/\p{L}{2,}/u', $v))) / $filled : 0;
             $distinct = $filled ? count(array_unique($values)) / $filled : 1;
-            $bonus = ($c['id'] ? 2 : 0) + ($filled ? 1 : 0);
+            $bonus = ($c['id'] ? 2 : 0) + ($filled ? 1 : 0) - (!empty($c['repeated']) ? 2 : 0);
 
             // Agent / supervisor phone: never a respondent's phone.
             if ($isPhone && ($agent || $sup) && !$sup) {
