@@ -158,8 +158,10 @@ CSWeb 8.0 — LTS, pour CSPro 8.0 et antérieur :
 
 <CloneCommand line="8.0" />
 
-Cloner la branche (`git clone -b 8.1.x …` ou `-b 8.0.x …`) installe aussi la dernière
-version de la ligne, puisque chaque version est publiée au bout de sa branche.
+Le dossier cloné contient `update.sh` : les mises à jour suivantes se font avec
+`./update.sh <version>` (voir [Versions et mises à jour](/guides/deployment/versions)).
+Cloner la branche (`git clone -b 8.1.x …` ou `-b 8.0.x …`) donne le dernier état de la
+ligne, qui peut contenir des corrections pas encore publiées : réservez-le au serveur de test.
 
 Sans `-b`, c'est la branche de la documentation qui est récupérée, pas une version
 publiée. Toujours nommer le tag ou la branche.
