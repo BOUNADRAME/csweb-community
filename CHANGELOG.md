@@ -29,6 +29,14 @@ _Nothing yet._
 
 ---
 
+## [8.1.28] - 2026-12-17 (branch `8.1.x`)
+
+### Fixed
+
+- **Sync Activity**: after an update, the agent variables are detected again with the new rules (a detection saved by an older version was kept, so for example `C_UTILISATEUR` "Code utilisateur" of a connection dictionary stayed undetected); "Back to automatic detection" also detects again. A variable of a repeated record with no recent value is no longer dropped.
+
+---
+
 ## [8.1.27] - 2026-12-17 (branch `8.1.x`)
 
 ### Added
