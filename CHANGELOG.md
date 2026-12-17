@@ -36,6 +36,7 @@ _Nothing yet._
 - **Sync Activity**: after an update, the agent variables are detected again with the new rules (a detection saved by an older version was kept, so for example `C_UTILISATEUR` "Code utilisateur" of a connection dictionary stayed undetected); "Back to automatic detection" also detects again. A variable of a repeated record with no recent value is no longer dropped.
 
 - **Sync Activity**: agents directories stayed empty ("0 agents"), projects were not linked and agent details were not read when a dictionary carried its value sets in an older form (`Call to a member function getValuePairs() on array`). Such value sets are now skipped, and a directory that cannot be read no longer stops the others.
+- **update.sh**: `./update.sh edge` also works in a clone of a single tag (`git clone -b v8.0.x --depth 1`): the branch is fetched first.
 ---
 
 ## [8.1.27] - 2026-12-17 (branch `8.1.x`)
