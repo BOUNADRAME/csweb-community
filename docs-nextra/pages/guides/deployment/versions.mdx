@@ -14,7 +14,7 @@ sortent ensemble dans la version suivante, après validation sur un serveur de t
 |---|---|---|
 | Correctifs | branche `8.0.x` / `8.1.x`, CHANGELOG « Unreleased » | développement |
 | Validation | serveur de test sur l'image `8.0-edge` / `8.1-edge` (dernier commit de la ligne) | équipe projet |
-| Version | **Actions › Release › Run workflow**, choisir la ligne | responsable des versions |
+| Version | préparée sur la branche, puis publiée par **Actions › Release › Run workflow** | développement, puis responsable des versions |
 | Production | `./update.sh 8.0.21`, quand la DSI le décide (tag + build, `.env` complété automatiquement) | DSI |
 
 <Callout type="info">
@@ -80,16 +80,19 @@ version (`./update.sh 8.0.21`), pour savoir ce qui tourne et pouvoir revenir en 
 
 ## Publier une version
 
-Sur GitHub : **Actions › Release › Run workflow**, choisir la ligne (`8.0` ou `8.1`).
-Cochez **dry_run** pour voir d'abord ce qui sera publié.
+1. **Préparer** (développement) : sur la branche de la ligne, la partie « Unreleased »
+   du CHANGELOG devient la section de la version (`## [8.0.21]`), et `VERSION` et le
+   badge du README passent à `8.0.21`. Le serveur de test reçoit ce commit avec
+   `./update.sh edge`.
+2. **Valider** sur le serveur de test.
+3. **Publier** : sur GitHub, **Actions › Release › Run workflow**, choisir la ligne
+   (`8.0` ou `8.1`). Cochez **dry_run** pour voir d'abord ce qui sera publié.
 
-Le workflow :
-
-- prend la partie « Unreleased » du CHANGELOG de la ligne (il refuse si elle est vide) ;
-- en fait la version suivante (`8.0.20` → `8.0.21`) : CHANGELOG, `VERSION`, badge du README ;
-- crée le tag `v8.0.21` et la GitHub Release avec les notes ;
-- publie les images Docker (`8.0.21`, `8.0`, et `latest` pour la ligne la plus récente)
-  et reconstruit cette documentation.
+Le workflow publie **exactement le commit testé** : il crée le tag `v8.0.21` au bout
+de la branche, la GitHub Release avec les notes de la section du CHANGELOG, puis
+publie les images Docker (`8.0.21`, `8.0`, et `latest` pour la ligne la plus récente)
+et reconstruit cette documentation. Il ne modifie aucun fichier (les branches de
+version sont protégées) et refuse si la version de `VERSION` est déjà publiée.
 
 Plus besoin de créer les tags à la main.
 
