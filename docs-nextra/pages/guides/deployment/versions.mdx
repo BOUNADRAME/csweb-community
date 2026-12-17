@@ -1,0 +1,92 @@
+import { Callout } from 'nextra/components'
+
+# Versions et mises à jour
+
+## Une version = un tag
+
+Chaque version (`v8.0.21`, `v8.1.27`…) est un **tag git qui ne bouge jamais**,
+accompagné d'une **GitHub Release** avec ses notes et des images Docker publiées.
+Les correctifs ne créent pas de version un par un : ils s'accumulent sur la branche
+de la ligne (`8.0.x`, `8.1.x`), dans la partie « Unreleased » du CHANGELOG, puis
+sortent ensemble dans la version suivante, après validation sur un serveur de test.
+
+| Étape | Où | Qui |
+|---|---|---|
+| Correctifs | branche `8.0.x` / `8.1.x`, CHANGELOG « Unreleased » | développement |
+| Validation | serveur de test sur l'image `8.0-edge` / `8.1-edge` (dernier commit de la ligne) | équipe projet |
+| Version | **Actions › Release › Run workflow**, choisir la ligne | responsable des versions |
+| Production | `./update.sh 8.0.21`, quand la DSI le décide | DSI |
+
+<Callout type="info">
+**Être prévenu de chaque version** : sur GitHub, **Watch › Custom › Releases** sur le
+dépôt `BOUNADRAME/csweb-community`. Chaque version arrive par e-mail avec ses notes.
+</Callout>
+
+## Mettre à jour un serveur : `update.sh`
+
+Dans le dossier de CSWeb sur le serveur :
+
+```bash
+./update.sh            # version installée et dernière version disponible
+./update.sh 8.0.21     # installer la version 8.0.21
+```
+
+Le script :
+
+1. vérifie que la version existe et appartient à la **même ligne** que le serveur
+   (une 8.1 sur un serveur 8.0 couperait la synchronisation des appareils CSPro 8.0) ;
+2. installe la version, de l'une des deux façons, détectée depuis le `.env` :
+   - **image publiée** (`COMPOSE_FILE` contient `docker-compose.ghcr.yml`) : il règle
+     `CSWEB_IMAGE_TAG`, télécharge l'image et redémarre le conteneur ;
+   - **build sur le serveur** (par défaut) : il se place sur le tag git et reconstruit ;
+3. vérifie que CSWeb répond dans les 3 minutes ;
+4. sinon, **remet la version précédente** et affiche les derniers logs.
+
+Seul le conteneur `csweb` est recréé : les bases de données et les volumes ne sont
+jamais touchés.
+
+Le script refuse de continuer si des fichiers du dépôt ont été modifiés sur le
+serveur : sauvegardez-les d'abord.
+
+## Serveur de test
+
+Sur le serveur de test, suivez le dernier commit de la ligne :
+
+```bash
+./update.sh edge
+```
+
+Avec l'image publiée, c'est l'image `8.0-edge` (ou `8.1-edge`), reconstruite à chaque
+commit sur la branche. Sans image, c'est le dernier commit de `origin/8.0.x`.
+
+<Callout type="warning">
+`edge` est réservé au serveur de test : en production, installez toujours une
+version (`./update.sh 8.0.21`), pour savoir ce qui tourne et pouvoir revenir en arrière.
+</Callout>
+
+## Publier une version
+
+Sur GitHub : **Actions › Release › Run workflow**, choisir la ligne (`8.0` ou `8.1`).
+Cochez **dry_run** pour voir d'abord ce qui sera publié.
+
+Le workflow :
+
+- prend la partie « Unreleased » du CHANGELOG de la ligne (il refuse si elle est vide) ;
+- en fait la version suivante (`8.0.20` → `8.0.21`) : CHANGELOG, `VERSION`, badge du README ;
+- crée le tag `v8.0.21` et la GitHub Release avec les notes ;
+- publie les images Docker (`8.0.21`, `8.0`, et `latest` pour la ligne la plus récente)
+  et reconstruit cette documentation.
+
+Plus besoin de créer les tags à la main.
+
+## Images Docker publiées
+
+| Image | Contenu | Usage |
+|---|---|---|
+| `ghcr.io/bounadrame/csweb-community:8.0.21` | une version, figée | production |
+| `…:8.0` / `…:8.1` | dernière version de la ligne | suivre les versions automatiquement |
+| `…:8.0-edge` / `…:8.1-edge` | dernier commit de la ligne | serveur de test |
+| `…:latest` | dernière version de la ligne la plus récente (8.1) | essais |
+
+Voir [Docker Production › Image publiée](/guides/deployment/docker-prod#image-publiée-sans-build-sur-le-serveur)
+pour passer un serveur sur l'image publiée.

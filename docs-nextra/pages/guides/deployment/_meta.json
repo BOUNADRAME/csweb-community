@@ -2,6 +2,7 @@
   "modes": "Modes de Déploiement",
   "docker-dev": "Docker Développement",
   "docker-prod": "Docker Production",
+  "versions": "Versions et mises à jour",
   "performance": "Performance Tuning",
   "remote": "Déploiement Remote",
   "backup": "Backup & Restore",

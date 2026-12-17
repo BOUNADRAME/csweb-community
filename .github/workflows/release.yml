@@ -1,0 +1,124 @@
+name: Release
+
+# One click: Actions › Release › Run workflow › choose the line.
+#
+# Turns the "Unreleased" part of the line's CHANGELOG into the next patch
+# version (8.0.20 -> 8.0.21): updates CHANGELOG, VERSION and the README badge
+# on the release branch, creates the vX.Y.Z tag and the GitHub Release with its
+# notes, then publishes the Docker images and rebuilds the documentation.
+# Refuses when nothing is waiting in "Unreleased".
+#
+# Watch the repository with "Releases" checked to be told of every version.
+
+on:
+  workflow_dispatch:
+    inputs:
+      line:
+        description: 'Release line'
+        type: choice
+        options: [ '8.0', '8.1' ]
+        required: true
+      dry_run:
+        description: 'Only show what would be released'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release-${{ inputs.line }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LINE: ${{ inputs.line }}
+      BRANCH: ${{ inputs.line }}.x
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.line }}.x
+          fetch-depth: 0
+
+      - name: Next version
+        id: v
+        run: |
+          git fetch --tags --force --quiet origin
+          last=$(git tag -l "v${LINE}.*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+          [ -n "$last" ] || { echo "::error::No v${LINE}.* tag yet"; exit 1; }
+          patch=${last##*.}
+          next="${LINE}.$((patch + 1))"
+          prev_version=$(cat VERSION)
+          echo "last=$last" >> "$GITHUB_OUTPUT"
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+          echo "prev_version=$prev_version" >> "$GITHUB_OUTPUT"
+          echo "Last release: $last — next: v$next" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Changelog
+        env:
+          NEXT: ${{ steps.v.outputs.next }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, datetime
+          nxt, line = os.environ['NEXT'], os.environ['LINE']
+          s = open('CHANGELOG.md', encoding='utf-8').read()
+          m = re.search(r'## \[Unreleased\]\n(.*?)\n---\n', s, re.S)
+          if not m:
+              sys.exit('::error::No "## [Unreleased]" section ending with --- in CHANGELOG.md')
+          body = m.group(1).strip()
+          if not body or body == '_Nothing yet._':
+              sys.exit('::error::Nothing to release: the Unreleased section is empty')
+          today = datetime.date.today().isoformat()
+          section = f"## [{nxt}] - {today} (branch `{line}.x`)\n\n{body}\n\n---\n"
+          s = s[:m.start()] + "## [Unreleased]\n\n_Nothing yet._\n\n---\n\n" + section + s[m.end():]
+          open('CHANGELOG.md', 'w', encoding='utf-8').write(s)
+          open('release-notes.md', 'w', encoding='utf-8').write(body + "\n\n**Update:** `./update.sh " + nxt + "` (see the documentation, Versions and updates).\n")
+          PY
+          echo "### Notes" >> "$GITHUB_STEP_SUMMARY"
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Version files
+        env:
+          NEXT: ${{ steps.v.outputs.next }}
+          PREV: ${{ steps.v.outputs.prev_version }}
+        run: |
+          echo "$NEXT" > VERSION
+          sed -i "s/version-${PREV}-green/version-${NEXT}-green/" README.md
+          git diff --stat
+
+      - name: Commit, tag, push
+        if: ${{ !inputs.dry_run }}
+        env:
+          NEXT: ${{ steps.v.outputs.next }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md VERSION README.md
+          git commit -m "Release: ${NEXT}"
+          git tag -a "v${NEXT}" -m "CSWeb Community ${NEXT}"
+          git push origin "HEAD:${BRANCH}"
+          git push origin "v${NEXT}"
+
+      - name: GitHub Release
+        if: ${{ !inputs.dry_run }}
+        env:
+          NEXT: ${{ steps.v.outputs.next }}
+        run: |
+          newest=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+          latest=false; [ "$newest" = "v${NEXT}" ] && latest=true
+          gh release create "v${NEXT}" --title "CSWeb Community ${NEXT}" --notes-file release-notes.md --verify-tag --latest=$latest
+
+      # A tag pushed with GITHUB_TOKEN starts no workflow: start them here.
+      - name: Docker images and documentation
+        if: ${{ !inputs.dry_run }}
+        env:
+          NEXT: ${{ steps.v.outputs.next }}
+        run: |
+          gh workflow run publish-image.yml --ref "${BRANCH}" -f tag="v${NEXT}"
+          gh workflow run deploy-nextra-docs.yml --ref master || true
+          echo "Images and documentation started: see the Actions tab." >> "$GITHUB_STEP_SUMMARY"
