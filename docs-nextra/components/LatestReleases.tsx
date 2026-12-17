@@ -1,8 +1,7 @@
 import { Pre, Code } from 'nextra/components'
 import releases from '../latest-releases.json'
 
-type Cpanel = { version: string; zip: string; sha256: string | null; pdf: string | null; sizeMB: number }
-type Line = { tag: string; version: string; branch: string; status: string; cpanel?: Cpanel }
+type Line = { tag: string; version: string; branch: string; status: string }
 const lines = releases.lines as Record<string, Line>
 const REPO = 'https://github.com/BOUNADRAME/csweb-community'
 
@@ -126,54 +125,3 @@ export function UpdateCommand({ line, dir }: { line: string; dir?: string }) {
   )
 }
 
-/** Link to the newest cPanel package of a line, e.g. <CpanelZipLink line="8.1" />. */
-export function CpanelZipLink({ line }: { line: string }) {
-  const c = lines[line]?.cpanel
-  if (!c) return <a href={`${REPO}/releases`}>Releases GitHub</a>
-  return <a href={c.zip}><strong>⬇ csweb-{c.version}-cpanel.zip</strong></a>
-}
-
-/**
- * Download table of the cPanel packages, built from the GitHub releases at
- * build time: always the newest package published for each line.
- */
-export function CpanelDownloads() {
-  const order = Object.keys(lines).sort().reverse()
-  return (
-    <table>
-      <thead>
-        <tr><th>Ligne</th><th>Paquet cPanel</th><th>Guide d'installation</th><th>Empreinte</th></tr>
-      </thead>
-      <tbody>
-        {order.map(k => {
-          const l = lines[k]
-          const c = l.cpanel
-          const label = `CSWeb ${k} (${l.status === 'lts' ? 'LTS' : 'Current'})`
-          if (!c) {
-            return (
-              <tr key={k}>
-                <td><strong>{label}</strong></td>
-                <td>Pas de paquet cPanel : installation par la branche <code>{l.branch}</code></td>
-                <td><a href="/csweb-community/getting-started/installation">Installation</a></td>
-                <td>—</td>
-              </tr>
-            )
-          }
-          return (
-            <tr key={k}>
-              <td><strong>{label}</strong></td>
-              <td>
-                <a href={c.zip}><strong>⬇ csweb-{c.version}-cpanel.zip</strong></a> ({c.sizeMB} Mo)
-                {c.version !== l.version && (
-                  <><br /><small>La ligne est en {l.version} : le paquet de cette version n'est pas encore publié.</small></>
-                )}
-              </td>
-              <td>{c.pdf ? <a href={c.pdf}>INSTALL-cPanel.pdf</a> : '—'} (anglais)</td>
-              <td>{c.sha256 ? <a href={c.sha256}>SHA-256</a> : '—'}</td>
-            </tr>
-          )
-        })}
-      </tbody>
-    </table>
-  )
-}

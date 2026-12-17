@@ -13,10 +13,6 @@ interface VersionEntry {
   symfony: string
   docsUrl: string
   githubUrl: string
-  // Ready-to-upload package for shared hosting (cPanel), published with the
-  // line's GitHub release. Lines without one simply do not show the link.
-  cpanelZipUrl?: string
-  cpanelGuideUrl?: string
 }
 
 const linkStyle = { fontSize: 11, color: 'var(--nextra-primary-hue, #2563eb)', textDecoration: 'none' } as const
@@ -158,7 +154,7 @@ export function VersionSwitcher() {
             }}
           >
             Cette documentation couvre les deux lignes. Choisissez la ligne à
-            installer : branche Git, ou zip prêt à déposer sur cPanel.
+            installer.
           </div>
 
           {(versions.versions as VersionEntry[]).map((v) => {
@@ -252,24 +248,6 @@ export function VersionSwitcher() {
                   >
                     Documentation →
                   </a>
-                  {v.cpanelZipUrl && (
-                    <a
-                      href={v.cpanelZipUrl}
-                      onClick={(e) => e.stopPropagation()}
-                      style={linkStyle}
-                    >
-                      ⬇ Zip cPanel
-                    </a>
-                  )}
-                  {v.cpanelGuideUrl && (
-                    <a
-                      href={v.cpanelGuideUrl.startsWith('http') ? v.cpanelGuideUrl : basePath + v.cpanelGuideUrl}
-                      onClick={(e) => e.stopPropagation()}
-                      style={linkStyle}
-                    >
-                      Guide cPanel →
-                    </a>
-                  )}
                   <a
                     href={v.githubUrl}
                     target="_blank"

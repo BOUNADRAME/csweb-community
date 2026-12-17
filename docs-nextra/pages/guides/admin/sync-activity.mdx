@@ -9,7 +9,7 @@ arrive en **8.0.19 / 8.1.25**.
 <Callout type="info">
 **Aucun breakout nécessaire.** La page lit l'historique que CSWeb enregistre à chaque
 synchronisation (`cspro_sync_history`). Elle fonctionne dès la première
-synchronisation, en Docker comme sur cPanel. Le **Sync Report**, lui, compte les cases
+synchronisation. Le **Sync Report**, lui, compte les cases
 par zone géographique à partir des tables de breakout : ce sont deux pages
 différentes.
 </Callout>
@@ -216,7 +216,7 @@ statut.
   tables (`cspro_sync_activity_*`). La page lit ces tables, et sa vitesse ne dépend
   donc pas de la taille de l'historique.
 - Le passage se fait **chaque minute par le planificateur** (cron du conteneur, ou
-  cron `csweb:scheduler-run` sur cPanel) et à chaque chargement de la page.
+  cron `csweb:scheduler-run` hors Docker) et à chaque chargement de la page.
 - Au premier passage sur un gros historique, la lecture prend quelques secondes à
   quelques minutes. La page affiche « Reading history: … synchronizations left »
   pendant ce temps.

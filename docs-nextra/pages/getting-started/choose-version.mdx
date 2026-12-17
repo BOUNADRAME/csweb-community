@@ -4,7 +4,7 @@ description: Matrice de compatibilité CSPro / CSWeb et critères de choix entre
 ---
 
 import { Callout } from 'nextra/components'
-import { LatestReleases, CloneCommand, UpdateCommand, CpanelZipLink } from '../../components'
+import { LatestReleases, CloneCommand, UpdateCommand } from '../../components'
 
 # Choisir entre 8.0 et 8.1
 
@@ -125,7 +125,7 @@ divergence sont signalés en ligne par un encart :
 
 | Ligne | Statut | Branche Git | Ce que cela signifie |
 |---|---|---|---|
-| **8.1.x** | 🟢 **Current** | `8.1.x` | Version recommandée pour CSPro 8.1. Validée sous Docker et sur hébergement mutualisé cPanel (PHP 8.3, MariaDB 10.6). |
+| **8.1.x** | 🟢 **Current** | `8.1.x` | Version recommandée pour CSPro 8.1. Validée sous Docker. |
 | **8.0.x** | 🔵 **LTS** | `8.0.x` | Maintenue pour les parcs CSPro 8.0 : corrections de bugs et de sécurité. |
 
 Dernière version publiée de chaque ligne :
@@ -160,10 +160,6 @@ CSWeb 8.0 — LTS, pour CSPro 8.0 et antérieur :
 
 Cloner la branche (`git clone -b 8.1.x …` ou `-b 8.0.x …`) installe aussi la dernière
 version de la ligne, puisque chaque version est publiée au bout de sa branche.
-
-**Hébergement mutualisé (cPanel), sans ligne de commande :** la 8.1 existe aussi en zip
-prêt à déposer — <CpanelZipLink line="8.1" />,
-voir [Hébergement mutualisé (cPanel)](/getting-started/shared-hosting).
 
 Sans `-b`, c'est la branche de la documentation qui est récupérée, pas une version
 publiée. Toujours nommer le tag ou la branche.
@@ -230,7 +226,6 @@ Oui → restez sur **8.0** jusqu'à sa clôture, puis passez CSPro et CSWeb en 8
 
 - [Prérequis Serveur](/getting-started/prerequisites) — conditions techniques communes
 - [Installation](/getting-started/installation) — guide pas-à-pas
-- [Hébergement mutualisé (cPanel)](/getting-started/shared-hosting) — paquet prêt à déposer, sans ligne de commande
 - [Gestion des Utilisateurs](/guides/admin/users) — rôles et permissions, 8.0 et 8.1
 - [CSWeb — Upgrading (Census Bureau)](https://www.csprousers.org/help/CSWeb/upgrading.html)
 - [CSPro — Breaking Changes (Census Bureau)](https://www.csprousers.org/help/CSPro/breaking_changes.html)
