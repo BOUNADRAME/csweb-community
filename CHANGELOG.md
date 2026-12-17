@@ -19,7 +19,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **update.sh**: `./update.sh edge` also works in a clone of a single tag (`git clone -b v8.0.x --depth 1`): the branch is fetched first.
 
 ---
 

@@ -104,6 +104,9 @@ fi
 
 target="${1#v}"
 if [ "$target" = "edge" ]; then
+    # Also works in a clone of a single tag (git clone -b v8.0.21 --depth 1).
+    git fetch --quiet origin "+refs/heads/${line}.x:refs/remotes/origin/${line}.x" 2>/dev/null \
+        || die "Branch ${line}.x could not be fetched (network?)."
     ref="origin/${line}.x"; image_tag="${line}-edge"; label="${line}-edge (newest commit of ${line}.x)"
 else
     [[ "$target" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Version expected, e.g. 8.0.21 (or 'edge')."
