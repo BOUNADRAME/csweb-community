@@ -25,6 +25,22 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 ## [Unreleased]
 
+### Added
+
+- **Sync Activity: projects and agents directories.** A login dictionary (one
+  case per agent: PRAPS2_UTILISATEURS, EPI_User Login…) is used as the agents
+  directory of its project. For each data dictionary, CSWeb finds the variable
+  holding the agent code from the values (the variable whose recent values are
+  codes of a directory), whatever its name or its place in the case id; the
+  same match tells which project the dictionary belongs to, so several projects
+  on one server stay apart (name prefix and shared tablets break ties). Agents
+  then show their name, phone, profile, unit and assigned tablet from the
+  directory, across a shared CSWeb account; a tablet that only downloads is
+  matched by its account or its tablet name. Directory agents who never sent
+  anything are listed as never synced. New "Project" filter; Settings ›
+  Projects shows each link with its match rate and lets an administrator
+  change it.
+
 ### Fixed
 
 - Sync Activity settings: variables of a record allowed to repeat (for example

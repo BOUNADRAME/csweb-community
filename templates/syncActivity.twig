@@ -97,6 +97,7 @@
         <div class="card-body pt-1">
             <div class="sa-filters">
                 <input type="search" class="form-control form-control-sm" id="f-q" placeholder="Search name, phone, code, device…">
+                <select class="form-control form-control-sm" id="f-project" style="display:none"><option value="">All projects</option></select>
                 <select class="form-control form-control-sm" id="f-dictionary"><option value="">All dictionaries</option></select>
                 <select class="form-control form-control-sm" id="f-period" title="Period of the Syncs and Cases columns">
                     <option value="today">Today</option><option value="7d" selected>Last 7 days</option>
@@ -156,6 +157,10 @@
                     <div id="s-roles" class="mb-2"></div>
                     <div class="text-right mb-3"><button type="button" class="btn btn-primary btn-sm" id="s-save">Save thresholds and roles</button></div>
                     <hr>
+                    <h6 class="font-weight-bold">Projects</h6>
+                    <p class="sa-muted mb-2">An agents directory (login dictionary: one case per agent) and the dictionaries whose cases carry its agent codes. Found from the values: nothing to set unless a link is wrong.</p>
+                    <div id="s-projects" class="mb-2"></div>
+                    <hr>
                     <h6 class="font-weight-bold">Agent details in the questionnaire</h6>
                     <p class="sa-muted mb-2">CSWeb looks for the agent code, name, phone and supervisor in each dictionary (names, labels, value sets, recent values) and reads them from the last case sent by each device. Check or correct its choice here.</p>
                     <select class="form-control form-control-sm mb-2" id="s-dict"></select>
@@ -194,6 +199,7 @@
             var URL_SETTINGS = "{{ path('syncActivitySettings') }}";
             var URL_FIELDS = "{{ path('syncActivityFields') }}";
             var URL_DEVICE = "{{ path('syncActivityDeviceLabel') }}";
+            var URL_LINK = "{{ path('syncActivityLink') }}";
             var CAN_EDIT = {{ canEdit ? 'true' : 'false' }};
             var ROLE_NAMES = { code: "Agent code", name: "Agent name", phone: "Agent phone", supervisor: "Supervisor" };
             var STATUS = { ok: "Up to date", late: "Late", silent: "Silent", never: "Never synced" };
@@ -238,6 +244,9 @@
                 if (d.code) parts.push("code " + esc(d.code));
                 if (d.phone) parts.push('<i class="fas fa-phone"></i> ' + esc(d.phone));
                 if (d.supervisor) parts.push("sup. " + esc(d.supervisor));
+                if (d.profile) parts.push(esc(d.profile));
+                if (d.unit) parts.push(esc(d.unit));
+                if (d.tablet) parts.push('<i class="fas fa-tablet-alt"></i> ' + esc(d.tablet));
                 return parts.length ? '<div class="sa-declared" title="Read from the last case sent (questionnaire)"><i class="fas fa-clipboard-list"></i> ' + parts.join(" · ") + '</div>' : "";
             }
 
@@ -255,8 +264,9 @@
                     var filt = r.declared_agent && (r.shared_account || (r.accounts || []).length > 1)
                         ? 'data-filter-device="' + esc(r.last_device || "") + '"' : 'data-filter-user="' + esc((r.accounts || [r.username])[0] || "") + '"';
                     var who = '<span class="sa-link" ' + filt + ' title="Show the synchronizations">' + name + '</span>' +
-                        '<div class="sa-muted">' + (r.declared_agent ? '<i class="fas fa-clipboard-list" title="Agent declared in the questionnaire"></i> account ' : "") +
-                        esc(r.username || "") + (r.role ? " · " + esc(r.role) : "") +
+                        '<div class="sa-muted">' + (r.declared_agent ? '<i class="fas fa-clipboard-list" title="Agent identified from the cases"></i> ' : "") +
+                        (r.username ? "account " + esc(r.username) : (r.status === "never" && r.directory ? "in the agents directory, nothing received yet" : "")) +
+                        (r.role ? " · " + esc(r.role) : "") + (r.directory_label ? ' · <span title="Project (agents directory)">' + esc(r.directory_label) + '</span>' : "") +
                         (r.account_missing && r.username ? ' · <span class="sa-warn">no CSWeb account</span>' : "") + '</div>' +
                         (r.shared_account ? '<div class="sa-muted" title="Several agents declared in the questionnaire use this account"><i class="fas fa-users"></i> account shared by ' + r.shared_with + ' agents</div>' : "");
                     var contact = (r.phone ? '<i class="fas fa-phone sa-muted"></i> ' + esc(r.phone) : "") +
@@ -281,7 +291,7 @@
 
             function params(extra) {
                 var p = { view: st.view, start: st.start, length: st.length, sort: st.sort, dir: st.dir,
-                          q: $("#f-q").val(), dictionary: $("#f-dictionary").val(), period: $("#f-period").val() };
+                          q: $("#f-q").val(), dictionary: $("#f-dictionary").val(), project: $("#f-project").val(), period: $("#f-period").val() };
                 if (st.view !== "journal") { p.status = $("#f-status").val(); p.role = $("#f-role").val(); }
                 else { p.direction = $("#f-direction").val(); p.username = st.username; p.device = st.device; }
                 return $.extend(p, extra || {});
@@ -365,7 +375,7 @@
             });
             var typing = null;
             $("#f-q").on("input", function () { clearTimeout(typing); typing = setTimeout(reload, 350); });
-            $("#f-dictionary, #f-period, #f-status, #f-role, #f-direction").on("change", reload);
+            $("#f-dictionary, #f-project, #f-period, #f-status, #f-role, #f-direction").on("change", reload);
             $("#f-length").on("change", function () { st.length = Number($(this).val()); reload(); });
             $("#p-prev").on("click", function () { st.start = Math.max(0, st.start - st.length); load(); });
             $("#p-next").on("click", function () { st.start += st.length; load(); });
@@ -399,6 +409,7 @@
                 $.ajax({ url: URL_DATA, data: params({ start: 0, length: -1 }), dataType: "json", timeout: 120000 })
                     .done(function (res) {
                         var f = [];
+                        if ($("#f-project").val()) f.push("Project: " + $("#f-project option:selected").text());
                         if ($("#f-dictionary").val()) f.push("Dictionary: " + $("#f-dictionary option:selected").text());
                         f.push("Period: " + $("#f-period option:selected").text());
                         if (st.view !== "journal" && $("#f-status").val()) f.push("Status: " + $("#f-status option:selected").text());
@@ -429,6 +440,10 @@
                     $d.find("option:not(:first)").remove();
                     res.dictionaries.forEach(function (d) { $d.append($("<option>").val(d.id).text(d.label || d.name)); });
                     $d.val(cur);
+                    var $p = $("#f-project"), curP = $p.val();
+                    $p.find("option:not(:first)").remove();
+                    (res.projects.projects || []).forEach(function (pr) { $p.append($("<option>").val(pr.directory).text(pr.label)); });
+                    $p.val(curP).toggle((res.projects.projects || []).length > 0);
                     var $r = $("#f-role"), curR = $r.val();
                     $r.find("option:not(:first)").remove();
                     res.roles.forEach(function (r) { $r.append($("<option>").val(r.id).text(r.name)); });
@@ -456,6 +471,7 @@
                         res.dictionaries.forEach(function (d) { $sd.append($("<option>").val(d.id).text(d.label || d.name)); });
                         if (res.dictionaries.length === 1) { $sd.val(res.dictionaries[0].id).trigger("change"); }
                         else { $("#s-fields").html('<span class="sa-muted">Choose a dictionary.</span>'); }
+                        renderProjects(res.projects);
                         $("#s-msg").empty();
                         $("#sa-settings").modal("show");
                     });
@@ -466,6 +482,43 @@
                                  silent_minutes: Number($("#s-silent-v").val()) * Number($("#s-silent-u").val()), tracked_roles: roles };
                     $.ajax({ url: URL_SETTINGS, method: "POST", contentType: "application/json", data: JSON.stringify(body), dataType: "json" })
                         .done(function () { $("#s-msg").html('<div class="alert alert-success py-1 mb-0">Saved.</div>'); reload(); })
+                        .fail(function (x) { $("#s-msg").html('<div class="alert alert-danger py-1 mb-0">' + esc(x.responseJSON && x.responseJSON.message || "Not saved.") + '</div>'); });
+                });
+                function renderProjects(pj) {
+                    var dirs = pj.projects || [];
+                    if (!dirs.length) { $("#s-projects").html('<span class="sa-muted">No agents directory found on this server: agents are identified by the variables below and by their CSWeb account.</span>'); return; }
+                    var label = {};
+                    dirs.forEach(function (p) { label[p.directory] = p.label; });
+                    function line(d) {
+                        var cur = d.item ? "agent code: <code>" + esc(d.item) + "</code>" + (d.rate ? " (" + Math.round(d.rate * 100) + " % of codes found)" : "") + (d.manual ? " · set by hand" : " · automatic") : '<span class="sa-muted">not linked</span>';
+                        var sel = '<select class="form-control form-control-sm s-link" data-dict="' + d.id + '" style="width:auto;display:inline-block"><option value="auto">Automatic</option><option value="none">No project</option>';
+                        (d.candidates || []).forEach(function (c) {
+                            if (!label[c.directory]) return;
+                            sel += '<option value="' + c.directory + '|' + esc(c.item) + '">' + esc(label[c.directory]) + " — " + esc(c.item) + " (" + Math.round(c.rate * 100) + " %)</option>";
+                        });
+                        sel += "</select>";
+                        return '<div class="d-flex justify-content-between align-items-center mb-1" style="gap:8px"><span>' + esc(d.label) + " — " + cur + "</span>" + sel + "</div>";
+                    }
+                    var html = "";
+                    dirs.forEach(function (p) {
+                        html += '<div class="mb-2"><b>' + esc(p.label) + '</b> <span class="sa-muted">(' + p.agents + ' agents)</span>';
+                        (p.dictionaries || []).forEach(function (d) { html += line(d); });
+                        if (!(p.dictionaries || []).length) html += '<div class="sa-muted">No data dictionary linked yet.</div>';
+                        html += "</div>";
+                    });
+                    if ((pj.unlinked || []).length) {
+                        html += '<div class="mb-1"><b>Not linked to a project</b></div>';
+                        pj.unlinked.forEach(function (d) { html += line(d); });
+                    }
+                    $("#s-projects").html(html);
+                }
+                $("#s-projects").on("change", ".s-link", function () {
+                    var v = this.value, body = { dictionary: Number($(this).data("dict")) };
+                    if (v === "auto") body.mode = "auto";
+                    else if (v === "none") { body.mode = "manual"; body.directory = null; }
+                    else { body.mode = "manual"; body.directory = Number(v.split("|")[0]); body.item = v.split("|")[1]; }
+                    $.ajax({ url: URL_LINK, method: "POST", contentType: "application/json", data: JSON.stringify(body), dataType: "json" })
+                        .done(function (res) { renderProjects(res.projects); $("#s-msg").html('<div class="alert alert-success py-1 mb-0">Saved.</div>'); reload(); })
                         .fail(function (x) { $("#s-msg").html('<div class="alert alert-danger py-1 mb-0">' + esc(x.responseJSON && x.responseJSON.message || "Not saved.") + '</div>'); });
                 });
                 function renderFields(res) {
