@@ -1,90 +1,88 @@
 #!/usr/bin/env bash
 # ============================================================================
-# CSWeb Community - update a Docker server to a given version, with rollback
+# CSWeb Community - standard update of a Docker server, with rollback
 # ============================================================================
 #
 #   ./update.sh 8.0.21     install release 8.0.21
 #   ./update.sh edge       test server: the newest commit of the line
 #   ./update.sh            show the installed version and the newest release
 #
-# Two modes, detected from .env:
-#   - published image (COMPOSE_FILE includes docker-compose.ghcr.yml):
-#     sets CSWEB_IMAGE_TAG, pulls the image, restarts the csweb container;
-#   - build on the server (default): checks out the git tag, rebuilds.
+# First time on a server installed before this script existed, from the
+# CSWeb folder:
+#   git fetch origin && git show origin/8.1.x:update.sh | bash -s 8.1.27
 #
-# Only the csweb container is recreated. Databases and volumes are never
-# touched (no "down", no "-v"). After the restart the page must answer within
-# 3 minutes; otherwise the previous version is put back.
+# Standard deployment, as with the tags:
+#   1. git fetch --tags, then the repository is put on the release tag;
+#   2. .env is completed automatically: variables added by the new version
+#      (from .env.example) are appended with their default value; existing
+#      values are never changed;
+#   3. docker compose up -d --build csweb: only the csweb container is rebuilt
+#      and recreated; databases and volumes are never touched (no "down", no
+#      "-v"). A server that chose the published image (COMPOSE_FILE with
+#      docker-compose.ghcr.yml in .env) downloads it instead of building;
+#   4. CSWeb must answer within 3 minutes, else the previous version (code and
+#      .env) is put back.
 # ============================================================================
 set -euo pipefail
-cd "$(dirname "$0")"
+
+# Run from the CSWeb folder (also when piped: "… | bash -s 8.0.21").
+if [ ! -f VERSION ] || [ ! -f docker-compose.yml ]; then
+    cd "$(dirname "$0")"
+fi
 
 say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!! \033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31mxx \033[0m %s\n' "$*" >&2; exit 1; }
 
-[ -f .env ] || die "No .env file here: run this script from the CSWeb folder."
+[ -f VERSION ] && [ -f docker-compose.yml ] || die "Run this from the CSWeb folder (VERSION and docker-compose.yml not found)."
+[ -f .env ] || die "No .env file: install CSWeb first (cp .env.example .env, then fill it in)."
 command -v docker >/dev/null || die "docker is not installed."
+command -v git >/dev/null || die "git is not installed."
+
+GHCR_FILE=docker-compose.ghcr.yml
 
 env_get() { grep -E "^$1=" .env | tail -1 | cut -d= -f2- | tr -d '"' || true; }
 env_set() {
-    if grep -qE "^$1=" .env; then sed -i.bak -E "s|^$1=.*|$1=$2|" .env; else printf '\n%s=%s\n' "$1" "$2" >> .env; fi
+    if grep -qE "^$1=" .env; then sed -i -E "s|^$1=.*|$1=$2|" .env; else printf '%s=%s\n' "$1" "$2" >> .env; fi
 }
 
-current_line="$(cut -d. -f1,2 VERSION 2>/dev/null || true)"
-[ -n "$current_line" ] || die "VERSION file not found."
-port="$(env_get CSWEB_PORT)"; port="${port:-8080}"
-image_mode=false
-case "$(env_get COMPOSE_FILE)" in *docker-compose.ghcr.yml*) image_mode=true ;; esac
+# Appends the variables of .env.example missing from .env, with their default
+# value (placeholders such as "change_me" are left empty, with a warning).
+sync_env() {
+    [ -f .env.example ] || return 0
+    local added=0 key val
+    while IFS= read -r line; do
+        [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || continue
+        key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+        grep -qE "^#? ?${key}=" .env && continue
+        if echo "$val" | grep -qiE 'change|your_|xxx|<'; then
+            warn ".env: ${key} added empty, set its value (see .env.example)."
+            val=""
+        fi
+        [ $added -eq 0 ] && printf '\n# Added by update.sh (%s)\n' "$(cat VERSION)" >> .env
+        printf '%s=%s\n' "$key" "$val" >> .env
+        added=$((added + 1))
+    done < .env.example
+    [ $added -eq 0 ] || say ".env: ${added} new variable(s) added with their default value."
+}
 
-git fetch --tags --force --quiet origin 2>/dev/null || warn "git fetch failed (network?): using the local tags."
-newest="$(git tag -l "v${current_line}.*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)"
-
-if [ $# -eq 0 ]; then
-    if $image_mode; then
-        say "Installed: image ${CSWEB_IMAGE_TAG:-$(env_get CSWEB_IMAGE_TAG)} (VERSION file: $(cat VERSION))"
-    else
-        say "Installed: $(git describe --tags --always 2>/dev/null) (VERSION $(cat VERSION))"
-    fi
-    say "Newest release of the ${current_line} line: ${newest:-none}"
-    echo "Usage: ./update.sh <version>   e.g. ./update.sh ${newest#v}"
-    exit 0
-fi
-
-target="${1#v}"
-if [ "$target" = "edge" ]; then
-    label="${current_line}-edge (newest commit of ${current_line}.x)"
-else
-    [[ "$target" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Version expected, e.g. 8.0.21 (or 'edge')."
-    [ "$(echo "$target" | cut -d. -f1,2)" = "$current_line" ] || die "This server is on the ${current_line} line: ${target} belongs to another line (CSPro devices would stop syncing). Change line on purpose, by hand."
-    git rev-parse -q --verify "refs/tags/v${target}" >/dev/null || die "Release v${target} not found. Newest: ${newest:-none}."
-    label="v${target}"
-fi
-
-# What is installed now, to come back to it.
-if $image_mode; then
-    previous="$(env_get CSWEB_IMAGE_TAG)"; previous="${previous:-$current_line}"
-else
-    previous="$(git rev-parse HEAD)"
-    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-        git status --short --untracked-files=no
-        die "Files of the repository were changed on this server (list above). Save them, then run again."
-    fi
-fi
-
-apply() {   # $1 = image tag or git ref
-    if $image_mode; then
+start_csweb() {   # $1 = image tag, used only by servers on the published image
+    if grep -qE "^COMPOSE_FILE=.*${GHCR_FILE}" .env; then
         env_set CSWEB_IMAGE_TAG "$1"
-        docker compose pull csweb
-        docker compose up -d csweb
+        if docker compose pull csweb; then
+            docker compose up -d csweb
+            return
+        fi
+        warn "The published image could not be downloaded: building it on this server instead."
+        COMPOSE_FILE=docker-compose.yml docker compose up -d --build csweb
     else
-        git checkout --quiet "$1"
         docker compose up -d --build csweb
     fi
 }
 
 healthy() {
-    local i code
+    local i code port
+    port="$(env_get CSWEB_PORT)"; port="${port:-8080}"
     for i in $(seq 1 36); do
         code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/" || true)"
         case "$code" in 200|301|302) return 0 ;; esac
@@ -93,23 +91,54 @@ healthy() {
     return 1
 }
 
-say "Updating to ${label}"
-if $image_mode; then
-    if [ "$target" = "edge" ]; then apply "${current_line}-edge"; else apply "$target"; fi
-else
-    if [ "$target" = "edge" ]; then apply "origin/${current_line}.x"; else apply "v${target}"; fi
+line="$(cut -d. -f1,2 VERSION)"
+git fetch --tags --force --quiet origin 2>/dev/null || warn "git fetch failed (network?): using the local tags."
+newest="$(git tag -l "v${line}.*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)"
+
+if [ $# -eq 0 ]; then
+    say "Installed: $(cat VERSION) ($(git describe --tags --always 2>/dev/null))"
+    say "Newest release of the ${line} line: ${newest:-none}"
+    echo "Usage: ./update.sh <version>   e.g. ./update.sh ${newest#v}"
+    exit 0
 fi
 
-say "Checking that CSWeb answers on port ${port}…"
+target="${1#v}"
+if [ "$target" = "edge" ]; then
+    ref="origin/${line}.x"; image_tag="${line}-edge"; label="${line}-edge (newest commit of ${line}.x)"
+else
+    [[ "$target" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Version expected, e.g. 8.0.21 (or 'edge')."
+    [ "$(echo "$target" | cut -d. -f1,2)" = "$line" ] || die "This server is on the ${line} line: ${target} belongs to another line (CSPro devices would stop syncing). Change line on purpose, by hand."
+    git rev-parse -q --verify "refs/tags/v${target}" >/dev/null || die "Release v${target} not found. Newest: ${newest:-none}."
+    ref="v${target}"; image_tag="$target"; label="v${target}"
+fi
+
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    git status --short --untracked-files=no
+    die "Files of the repository were changed on this server (list above). Save them, then run again."
+fi
+
+# Current state, to come back to it.
+previous_ref="$(git rev-parse HEAD)"
+backup=".env.before-update"
+cp .env "$backup"
+
+say "Updating to ${label}"
+git checkout --quiet "$ref"
+sync_env
+start_csweb "$image_tag"
+
+say "Checking that CSWeb answers…"
 if healthy; then
-    say "Done: $(cat VERSION) is running."
+    say "Done: CSWeb $(cat VERSION) is running (previous .env kept in ${backup})."
     docker compose ps csweb
     exit 0
 fi
 
-warn "CSWeb does not answer: going back to the previous version (${previous})."
+warn "CSWeb does not answer: going back to the previous version."
 docker compose logs --tail=40 csweb || true
-apply "$previous"
+git checkout --quiet "$previous_ref"
+cp "$backup" .env
+start_csweb "$(env_get CSWEB_IMAGE_TAG)"
 if healthy; then
     die "Update failed and was rolled back: the previous version is running again. Send the log above to support."
 fi
