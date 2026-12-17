@@ -19,7 +19,15 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- Sync Activity settings: variables of a record allowed to repeat (for example
+  the user record of a registry dictionary) are listed; their first occurrence
+  is read. Before, only the case id variables of such a dictionary appeared.
+- Agent detection: a dictionary whose name or label is about agents or users
+  (for example PRAPS2_UTILISATEURS, "agents et superviseurs") gives its code and
+  name variables as the agent's; access codes, tablet, profile, country, site,
+  training, active flag and last sync variables are never taken.
 
 ---
 
