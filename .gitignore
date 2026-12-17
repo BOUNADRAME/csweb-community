@@ -39,3 +39,4 @@ vendor/
 bower_components/
 composer.phar
 node_modules/
+.env.before-update
