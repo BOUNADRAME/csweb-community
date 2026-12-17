@@ -54,6 +54,10 @@ class SyncActivityService {
     private const T_DAILY = 'cspro_sync_activity_daily';
     private const T_CONTACTS = 'cspro_sync_activity_contacts';
     private const T_DEVICES = 'cspro_sync_activity_devices';
+    private const T_DIRECTORY = 'cspro_sync_activity_directory';
+    /** Share of a variable's values found in a directory to call it the agent code. */
+    private const LINK_MIN_RATE = 0.6;
+    private const LINK_SAMPLE = 200;
     private const LOCK = 'csweb_sync_activity';
     private const BATCH = 10000;
     private const SAMPLE_CASES = 20;
@@ -112,6 +116,17 @@ class SyncActivityService {
                 `phone`         varchar(255) COLLATE utf8mb4_unicode_ci NULL,
                 `supervisor`    varchar(255) COLLATE utf8mb4_unicode_ci NULL,
                 PRIMARY KEY (`username`, `device`, `dictionary_id`)) $opts");
+            $this->pdo->exec("CREATE TABLE IF NOT EXISTS `" . self::T_DIRECTORY . "` (
+                `dictionary_id` int unsigned NOT NULL,
+                `code`          varchar(191) COLLATE utf8mb4_unicode_ci NOT NULL,
+                `raw_code`      varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+                `name`          varchar(255) COLLATE utf8mb4_unicode_ci NULL,
+                `phone`         varchar(255) COLLATE utf8mb4_unicode_ci NULL,
+                `supervisor`    varchar(255) COLLATE utf8mb4_unicode_ci NULL,
+                `profile`       varchar(255) COLLATE utf8mb4_unicode_ci NULL,
+                `unit`          varchar(255) COLLATE utf8mb4_unicode_ci NULL,
+                `tablet`        varchar(255) COLLATE utf8mb4_unicode_ci NULL,
+                PRIMARY KEY (`dictionary_id`, `code`)) $opts");
             $this->pdo->exec("CREATE TABLE IF NOT EXISTS `" . self::T_DEVICES . "` (
                 `device`        varchar(64)  COLLATE utf8mb4_unicode_ci NOT NULL,
                 `label`         varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -329,6 +344,10 @@ class SyncActivityService {
                 $last = $this->aggregateBatch($last);
             }
             if ((microtime(true) - $started) < $budgetSeconds) {
+                $this->refreshDirectories();
+                $this->refreshLinks($started, $budgetSeconds);
+            }
+            if ((microtime(true) - $started) < $budgetSeconds) {
                 // Agent details are secondary: at most half of the time budget.
                 $this->refreshContacts(microtime(true), max(0.2, ($budgetSeconds - (microtime(true) - $started)) / 2));
             }
@@ -452,6 +471,7 @@ class SyncActivityService {
     /** Reads the agent details of the last case sent by each account + device. */
     private function refreshContacts(float $started, float $budget): void {
         $mappings = [];
+        $links = [];
         $todo = $this->pdo->fetchAll('SELECT l.`username`, l.`device`, l.`dictionary_id`, l.`last_put_revision`
               FROM `' . self::T_LAST . '` l
               LEFT JOIN `' . self::T_CONTACTS . '` c
@@ -464,12 +484,29 @@ class SyncActivityService {
             }
             $dictId = (int) $row['dictionary_id'];
             $mappings[$dictId] ??= $this->effectiveFields($dictId);
+            $links[$dictId] ??= $this->linkOf($dictId);
             $values = ['code' => null, 'name' => null, 'phone' => null, 'supervisor' => null];
             $fields = $mappings[$dictId]['fields'] ?? [];
-            if (array_filter($fields)) {
+            $linkItem = $links[$dictId]['item'] ?? null;
+            if ($links[$dictId]['directory'] === $dictId) {
+                // A directory's cases describe agents, not who sent them (often
+                // an administrator loading the list): nothing to read.
+                $fields = [];
+                $linkItem = null;
+            }
+            if (array_filter($fields) || $linkItem !== null) {
                 $case = $this->readCaseAtRevision($dictId, (int) $row['last_put_revision']);
                 if ($case !== null) {
                     $values = $this->extractAgentValues($dictId, $case, $fields);
+                    // The variable whose values are the codes of the project's
+                    // directory is the agent code, whatever its name.
+                    if ($linkItem !== null) {
+                        $cand = $this->candidateItems($this->loadDictionary($dictId)['dict'])[$linkItem] ?? null;
+                        $v = $cand !== null ? self::valueIn($case, $cand) : null;
+                        if ($v !== null) {
+                            $values['code'] = $v;
+                        }
+                    }
                 }
             }
             $this->pdo->perform('INSERT INTO `' . self::T_CONTACTS . '`
@@ -915,6 +952,291 @@ class SyncActivityService {
         return $out;
     }
 
+    // ------------------------------------------------------------ projects
+
+    /** Code as compared between dictionaries: trimmed, numbers without leading zeros. */
+    private static function normCode(string $v): string {
+        $v = mb_strtolower(trim($v));
+        if ($v !== '' && ctype_digit($v)) {
+            $v = ltrim($v, '0');
+            return $v === '' ? '0' : $v;
+        }
+        return $v;
+    }
+
+    /**
+     * A directory dictionary describes the agents: each case is an agent, its
+     * code is a case id item and it has a name variable (PRAPS2_UTILISATEURS,
+     * a login dictionary…). Returns [code item, fields] or null.
+     */
+    private function directorySpec(int $dictId): ?array {
+        $loaded = $this->loadDictionary($dictId);
+        if ($loaded === null) {
+            return null;
+        }
+        $eff = $this->effectiveFields($dictId);
+        $cands = $this->candidateItems($loaded['dict']);
+        $code = $eff['fields']['code'] ?? null;
+        if ($code === null || !isset($cands[$code]) || !$cands[$code]['id'] || ($eff['fields']['name'] ?? null) === null) {
+            return null;
+        }
+        // One case per agent: the code is the whole case id, or the
+        // dictionary is named for agents / users. A survey whose case id
+        // contains the agent code among other ids is not a directory.
+        $dict = $loaded['dict'];
+        $idCount = count(array_filter($cands, fn($c) => $c['id']));
+        $named = self::has(self::tokens((string) $dict->getName(), self::utf8((string) $dict->getLabel())), self::W_AGENT);
+        if ($idCount !== 1 && !$named) {
+            return null;
+        }
+        // Extra details shown with the agent: profile, territorial unit, tablet.
+        $extra = ['profile' => null, 'unit' => null, 'tablet' => null];
+        foreach ($cands as $name => $c) {
+            $t = self::tokens($name, $c['label']);
+            if ($extra['profile'] === null && self::has($t, ['PROFIL', 'PROFILE', 'ROLE', 'FONCTION', 'POSTE'])) {
+                $extra['profile'] = $name;
+            } elseif ($extra['unit'] === null && self::has($t, ['UTE', 'SITE', 'ZONE', 'REGION', 'DEPARTEMENT', 'DEPARTMENT', 'COMMUNE', 'DISTRICT', 'CERCLE', 'PROVINCE'])) {
+                $extra['unit'] = $name;
+            } elseif ($extra['tablet'] === null && self::has($t, ['TABLETTE', 'TABLET', 'DEVICE', 'APPAREIL'])) {
+                $extra['tablet'] = $name;
+            }
+        }
+        return ['code' => $code, 'fields' => $eff['fields'], 'extra' => $extra];
+    }
+
+    /** Ids of the directory dictionaries of this server. */
+    public function directories(): array {
+        $out = [];
+        foreach (array_keys($this->dictionaries()) as $id) {
+            if ($this->directorySpec($id) !== null) {
+                $out[] = $id;
+            }
+        }
+        return $out;
+    }
+
+    /** Re-reads a directory when its cases changed (revision). */
+    private function refreshDirectories(): void {
+        $known = $this->directories();
+        foreach ($known as $dirId) {
+            $table = $this->dictTable($dirId);
+            if ($table === null) {
+                continue;
+            }
+            try {
+                $rev = (int) $this->pdo->fetchValue("SELECT COALESCE(MAX(`revision`), 0) + COUNT(*) FROM `$table`");
+            } catch (\Throwable $e) {
+                continue;
+            }
+            $spec = $this->directorySpec($dirId);
+            $stamp = $rev . ':' . md5(json_encode($spec));
+            if ($this->getSetting('dir_stamp:' . $dirId) === $stamp) {
+                continue;
+            }
+            $cands = $this->candidateItems($this->loadDictionary($dirId)['dict']);
+            $rows = [];
+            foreach ($this->pdo->fetchCol("SELECT `questionnaire` FROM `$table` WHERE `deleted` = 0 LIMIT 100000") as $blob) {
+                $case = $this->decodeQuestionnaire($blob);
+                if ($case === null) {
+                    continue;
+                }
+                $raw = self::valueIn($case, $cands[$spec['code']]);
+                if ($raw === null) {
+                    continue;
+                }
+                $v = $this->extractAgentValues($dirId, $case, array_merge($spec['fields'], ['code' => null]));
+                $x = [];
+                foreach ($spec['extra'] as $k => $item) {
+                    $val = $item !== null ? self::valueIn($case, $cands[$item]) : null;
+                    $x[$k] = $val !== null ? (self::valueLabel($cands[$item]['item'], $val) ?? $val) : null;
+                }
+                $rows[self::normCode($raw)] = [$dirId, mb_substr(self::normCode($raw), 0, 191), $this->clip($raw), $this->clip($v['name']),
+                    $this->clip($v['phone']), $this->clip($v['supervisor']), $this->clip($x['profile']), $this->clip($x['unit']), $this->clip($x['tablet'])];
+            }
+            $this->pdo->beginTransaction();
+            try {
+                $this->pdo->perform('DELETE FROM `' . self::T_DIRECTORY . '` WHERE `dictionary_id` = :d', ['d' => $dirId]);
+                foreach (array_chunk(array_values($rows), 500) as $chunk) {
+                    $this->pdo->perform('INSERT INTO `' . self::T_DIRECTORY . '`
+                        (`dictionary_id`, `code`, `raw_code`, `name`, `phone`, `supervisor`, `profile`, `unit`, `tablet`) VALUES '
+                        . implode(',', array_fill(0, count($chunk), '(?,?,?,?,?,?,?,?,?)')), array_merge(...$chunk));
+                }
+                $this->pdo->commit();
+            } catch (\Throwable $e) {
+                $this->pdo->rollBack();
+                throw $e;
+            }
+            $this->putSetting('dir_stamp:' . $dirId, $stamp);
+        }
+        // Directories that are no longer directories.
+        $ids = $known ? implode(',', array_map('intval', $known)) : '0';
+        $this->pdo->exec('DELETE FROM `' . self::T_DIRECTORY . "` WHERE `dictionary_id` NOT IN ($ids)");
+    }
+
+    /** First word of a dictionary name: PRAPS2 for PRAPS2_ENTRETIEN_DICT. */
+    private static function namePrefix(string $name): string {
+        $parts = preg_split('/[_\-]+/', strtoupper($name));
+        return $parts[0] ?? '';
+    }
+
+    /**
+     * Finds, for a data dictionary, the directory of its project and the
+     * variable holding the agent code, from the values: the variable whose
+     * recent values are found in a directory's codes. Name prefix and shared
+     * devices break ties. Kept until the dictionary or a directory changes.
+     */
+    private function refreshLinks(float $started, float $budget): void {
+        $dirs = $this->directories();
+        $dirCodes = [];
+        $dirStamp = '';
+        foreach ($dirs as $d) {
+            $dirStamp .= $d . '=' . $this->getSetting('dir_stamp:' . $d, '') . ';';
+        }
+        foreach (array_keys($this->dictionaries()) as $dictId) {
+            if ((microtime(true) - $started) >= $budget) {
+                return;
+            }
+            $loaded = $this->loadDictionary($dictId);
+            if ($loaded === null) {
+                continue;
+            }
+            $manual = $this->getSetting('link_manual:' . $dictId);
+            $stamp = md5($loaded['hash'] . '|' . $dirStamp . '|' . json_encode($manual));
+            $saved = $this->getSetting('link:' . $dictId);
+            if (($saved['stamp'] ?? null) === $stamp) {
+                continue;
+            }
+            $link = ['directory' => null, 'item' => null, 'rate' => 0, 'manual' => false, 'stamp' => $stamp, 'candidates' => []];
+            if (in_array($dictId, $dirs, true)) {
+                // A directory is its own project.
+                $link['directory'] = $dictId;
+                $link['item'] = $this->directorySpec($dictId)['code'];
+                $link['rate'] = 1;
+            } elseif (is_array($manual) && array_key_exists('directory', $manual)) {
+                $link['manual'] = true;
+                $link['directory'] = $manual['directory'] !== null ? (int) $manual['directory'] : null;
+                $link['item'] = $manual['item'] ?? null;
+            } elseif ($dirs) {
+                $cands = $this->candidateItems($loaded['dict']);
+                $samples = $this->sampleCases($dictId, self::LINK_SAMPLE);
+                $values = [];
+                foreach ($cands as $name => $c) {
+                    foreach ($samples as $case) {
+                        $v = self::valueIn($case, $c);
+                        if ($v !== null) {
+                            $values[$name][] = self::normCode($v);
+                        }
+                    }
+                }
+                $prefix = self::namePrefix($this->dictionaries()[$dictId]['name']);
+                $best = null;
+                foreach ($dirs as $d) {
+                    $dirCodes[$d] ??= array_flip($this->pdo->fetchCol('SELECT `code` FROM `' . self::T_DIRECTORY . '` WHERE `dictionary_id` = :d', ['d' => $d]));
+                    if (!$dirCodes[$d]) {
+                        continue;
+                    }
+                    $tie = (self::namePrefix($this->dictionaries()[$d]['name']) === $prefix ? 0.05 : 0) + $this->sharedDevices($dictId, $d) * 0.05;
+                    foreach ($values as $name => $vals) {
+                        if (count($vals) < min(5, count($samples))) {
+                            continue;
+                        }
+                        $distinct = array_unique($vals);
+                        // A constant value (a country code…) says nothing.
+                        if (count($distinct) < 2 && count($samples) > 3) {
+                            continue;
+                        }
+                        $hits = count(array_filter($vals, fn($v) => isset($dirCodes[$d][$v])));
+                        $rate = $hits / count($vals);
+                        $link['candidates'][] = ['directory' => $d, 'item' => $name, 'rate' => round($rate, 3)];
+                        $score = $rate + $tie + ($cands[$name]['id'] ? 0.01 : 0);
+                        if ($rate >= self::LINK_MIN_RATE && ($best === null || $score > $best[0])) {
+                            $best = [$score, $d, $name, $rate];
+                        }
+                    }
+                }
+                if ($best !== null) {
+                    [, $link['directory'], $link['item'], $link['rate']] = $best;
+                }
+                usort($link['candidates'], fn($a, $b) => $b['rate'] <=> $a['rate']);
+                $link['candidates'] = array_slice($link['candidates'], 0, 10);
+            }
+            if (($saved['directory'] ?? null) !== $link['directory'] || ($saved['item'] ?? null) !== $link['item']) {
+                $this->pdo->perform('DELETE FROM `' . self::T_CONTACTS . '` WHERE `dictionary_id` = :d', ['d' => $dictId]);
+            }
+            $this->putSetting('link:' . $dictId, $link);
+        }
+    }
+
+    /** Share (0–1) of the devices of $dictId that also synced $dirId. */
+    private function sharedDevices(int $dictId, int $dirId): float {
+        $row = $this->pdo->fetchOne('SELECT COUNT(DISTINCT a.`device`) AS n,
+                COUNT(DISTINCT CASE WHEN b.`device` IS NOT NULL THEN a.`device` END) AS shared
+              FROM `' . self::T_LAST . '` a
+              LEFT JOIN `' . self::T_LAST . '` b ON b.`device` = a.`device` AND b.`dictionary_id` = :dir
+             WHERE a.`dictionary_id` = :dict', ['dict' => $dictId, 'dir' => $dirId]);
+        return $row && (int) $row['n'] > 0 ? (int) $row['shared'] / (int) $row['n'] : 0.0;
+    }
+
+    /** @return array{directory:?int, item:?string, rate:float, manual:bool} */
+    public function linkOf(int $dictId): array {
+        $l = $this->getSetting('link:' . $dictId, []);
+        return ['directory' => isset($l['directory']) ? (int) $l['directory'] : null, 'item' => $l['item'] ?? null,
+                'rate' => (float) ($l['rate'] ?? 0), 'manual' => (bool) ($l['manual'] ?? false), 'candidates' => $l['candidates'] ?? []];
+    }
+
+    /** Project link chosen by an administrator ($directory null: none); reset when $auto. */
+    public function saveLink(int $dictId, bool $auto, ?int $directory, ?string $item): void {
+        $this->ensureTables();
+        if ($auto) {
+            $this->putSetting('link_manual:' . $dictId, null);
+            return;
+        }
+        if ($directory !== null && !in_array($directory, $this->directories(), true)) {
+            throw new \InvalidArgumentException('This dictionary is not an agents directory.');
+        }
+        $loaded = $this->loadDictionary($dictId);
+        $item = $item !== null && $item !== '' ? strtoupper($item) : null;
+        if ($directory !== null && ($loaded === null || $item === null || !isset($this->candidateItems($loaded['dict'])[$item]))) {
+            throw new \InvalidArgumentException('Choose the variable that holds the agent code.');
+        }
+        $this->putSetting('link_manual:' . $dictId, ['directory' => $directory, 'item' => $directory !== null ? $item : null]);
+    }
+
+    /** Projects: each directory with its data dictionaries, for the settings panel and the filter. */
+    public function projects(): array {
+        $dicts = $this->dictionaries();
+        $out = [];
+        foreach ($this->directories() as $d) {
+            $out[$d] = ['directory' => $d, 'label' => $dicts[$d]['label'] ?: $dicts[$d]['name'], 'name' => $dicts[$d]['name'],
+                        'agents' => (int) $this->pdo->fetchValue('SELECT COUNT(*) FROM `' . self::T_DIRECTORY . '` WHERE `dictionary_id` = :d', ['d' => $d]),
+                        'dictionaries' => []];
+        }
+        $unlinked = [];
+        foreach ($dicts as $id => $d) {
+            if (isset($out[$id])) {
+                continue;
+            }
+            $l = $this->linkOf($id);
+            $entry = ['id' => $id, 'label' => $d['label'] ?: $d['name'], 'name' => $d['name'], 'item' => $l['item'], 'rate' => $l['rate'], 'manual' => $l['manual'],
+                      'candidates' => $l['candidates']];
+            if ($l['directory'] !== null && isset($out[$l['directory']])) {
+                $out[$l['directory']]['dictionaries'][] = $entry;
+            } else {
+                $unlinked[] = $entry;
+            }
+        }
+        return ['projects' => array_values($out), 'unlinked' => $unlinked];
+    }
+
+    /** Directory entries, keyed by directory id then normalized code. */
+    private function directoryIndex(): array {
+        $idx = [];
+        foreach ($this->pdo->fetchAll('SELECT * FROM `' . self::T_DIRECTORY . '`') as $r) {
+            $idx[(int) $r['dictionary_id']][$r['code']] = $r;
+        }
+        return $idx;
+    }
+
     // ------------------------------------------------------------------ views
 
     /**
@@ -952,11 +1274,27 @@ class SyncActivityService {
         $this->ensureTables();
         $settings = $this->getSettings();
         $now = (int) $this->pdo->fetchValue('SELECT UNIX_TIMESTAMP()');
-        $dictFilter = isset($filters['dictionary']) && $filters['dictionary'] ? (int) $filters['dictionary'] : null;
         $from = self::periodStart((string) ($filters['period'] ?? '7d'));
+        $dicts = $this->dictionaries();
 
-        $where = $dictFilter !== null ? ' WHERE `dictionary_id` = ' . $dictFilter : '';
-        $last = $this->pdo->fetchAll('SELECT `username`, `device`, `dictionary_id`, `first_time`, `last_time`, `syncs`, `cases` FROM `' . self::T_LAST . '`' . $where);
+        // Dictionaries in scope: the dictionary filter, the project filter.
+        $allowed = null;
+        if (!empty($filters['dictionary'])) {
+            $allowed = [(int) $filters['dictionary']];
+        }
+        $project = !empty($filters['project']) ? (int) $filters['project'] : null;
+        $links = [];
+        foreach (array_keys($dicts) as $id) {
+            $links[$id] = $this->linkOf($id);
+        }
+        if ($project !== null) {
+            $inProject = array_values(array_filter(array_keys($dicts), fn($id) => $id === $project || $links[$id]['directory'] === $project));
+            $allowed = $allowed === null ? $inProject : array_values(array_intersect($allowed, $inProject));
+        }
+        $in = $allowed === null ? null : ($allowed ? implode(',', array_map('intval', $allowed)) : '0');
+
+        $last = $this->pdo->fetchAll('SELECT `username`, `device`, `dictionary_id`, `first_time`, `last_time`, `syncs`, `cases` FROM `' . self::T_LAST . '`'
+            . ($in !== null ? " WHERE `dictionary_id` IN ($in)" : ''));
         $periodRows = [];
         if ($from === null) {
             // All time: the totals are already in the per-device table.
@@ -964,44 +1302,92 @@ class SyncActivityService {
                 $k = $l['username'] . "\0" . $l['device'];
                 $periodRows[$k] = [($periodRows[$k][0] ?? 0) + (int) $l['syncs'], ($periodRows[$k][1] ?? 0) + (int) $l['cases']];
             }
-        }
-        $pw = [];
-        $bind = [];
-        if ($from !== null) {
-            $pw[] = '`day` >= :from';
-            $bind['from'] = $from;
-        }
-        if ($dictFilter !== null) {
-            $pw[] = '`dictionary_id` = ' . $dictFilter;
-        }
-        if ($from !== null) {
+        } else {
             foreach ($this->pdo->fetchAll('SELECT `username`, `device`, SUM(`syncs`) AS s, SUM(`cases`) AS c FROM `' . self::T_DAILY . '`'
-                    . ' WHERE ' . implode(' AND ', $pw) . ' GROUP BY `username`, `device`', $bind) as $p) {
+                    . ' WHERE `day` >= :from' . ($in !== null ? " AND `dictionary_id` IN ($in)" : '') . ' GROUP BY `username`, `device`', ['from' => $from]) as $p) {
                 $periodRows[$p['username'] . "\0" . $p['device']] = [(int) $p['s'], (int) $p['c']];
             }
         }
+
+        // Agent of each account + device: the code read in the last case sent,
+        // completed from the directory of the dictionary's project.
+        $dirIdx = $this->directoryIndex();
+        $tablets = [];
+        foreach ($dirIdx as $d => $entries) {
+            foreach ($entries as $e) {
+                if ($e['tablet'] !== null && $e['tablet'] !== '') {
+                    $tablets[$d][mb_strtolower(trim($e['tablet']))] = $e;
+                }
+            }
+        }
+        $withDirectory = function (array $c, ?array $e, int $dir): array {
+            if ($e === null) {
+                return $c;
+            }
+            $c['directory'] = $dir;
+            $c['dir_code'] = $e['code'];
+            $c['code'] = $c['code'] ?? $e['raw_code'];
+            foreach (['name', 'phone', 'supervisor'] as $f) {
+                if (($c[$f] ?? null) === null || $c[$f] === '') {
+                    $c[$f] = $e[$f];
+                }
+            }
+            $c['profile'] = $e['profile'];
+            $c['unit'] = $e['unit'];
+            $c['tablet'] = $e['tablet'];
+            return $c;
+        };
         $contacts = [];
         foreach ($this->pdo->fetchAll('SELECT `username`, `device`, `dictionary_id`, `revision`, `code`, `name`, `phone`, `supervisor` FROM `' . self::T_CONTACTS . '`'
-                . ($dictFilter !== null ? ' WHERE `dictionary_id` = ' . $dictFilter : '')) as $c) {
+                . ($in !== null ? " WHERE `dictionary_id` IN ($in)" : '')) as $c) {
             if ($c['code'] === null && $c['name'] === null && $c['phone'] === null && $c['supervisor'] === null) {
                 continue;
+            }
+            $dir = $links[(int) $c['dictionary_id']]['directory'] ?? null;
+            if ($dir !== null && $c['code'] !== null) {
+                $c = $withDirectory($c, $dirIdx[$dir][self::normCode($c['code'])] ?? null, $dir);
             }
             $k = $c['username'] . "\0" . $c['device'];
             if (!isset($contacts[$k]) || (int) $c['revision'] > (int) $contacts[$k]['revision']) {
                 $contacts[$k] = $c;
             }
         }
+        // No code in the cases (receive only, or no code variable): the CSWeb
+        // account or the tablet may be in the project's directory.
+        foreach ($last as $l) {
+            $k = $l['username'] . "\0" . $l['device'];
+            if (isset($contacts[$k])) {
+                continue;
+            }
+            $dir = $links[(int) $l['dictionary_id']]['directory'] ?? null;
+            if ($dir === null) {
+                continue;
+            }
+            $e = $dirIdx[$dir][self::normCode((string) $l['username'])] ?? ($tablets[$dir][mb_strtolower($l['device'])] ?? null);
+            if ($e !== null) {
+                $contacts[$k] = $withDirectory(['username' => $l['username'], 'device' => $l['device'], 'dictionary_id' => $l['dictionary_id'],
+                    'revision' => 0, 'code' => null, 'name' => null, 'phone' => null, 'supervisor' => null], $e, $dir);
+            }
+        }
+
         $labels = $this->pdo->fetchPairs('SELECT `device`, `label` FROM `' . self::T_DEVICES . '`');
         $users = [];
         foreach ($this->pdo->fetchAll('SELECT u.`username`, u.`first_name`, u.`last_name`, u.`phone`, u.`email`, u.`role`, r.`name` AS role_name
                                           FROM `cspro_users` u LEFT JOIN `cspro_roles` r ON r.`id` = u.`role`') as $u) {
             $users[$u['username']] = $u;
         }
-        $dicts = $this->dictionaries();
+
+        // Directory agents without any sync are listed too (all projects, or
+        // the filtered one), except with a dictionary filter.
+        $absentFrom = [];
+        if (empty($filters['dictionary'])) {
+            $absentFrom = $project !== null ? (isset($dirIdx[$project]) ? [$project] : []) : array_keys($dirIdx);
+        }
 
         $rows = $view === 'devices'
             ? $this->buildDevices($last, $periodRows, $contacts, $labels, $users, $dicts, $now, $settings)
-            : $this->buildAgents($last, $periodRows, $contacts, $labels, $users, $dicts, $now, $settings, $dictFilter === null);
+            : $this->buildAgents($last, $periodRows, $contacts, $labels, $users, $dicts, $now, $settings,
+                                 empty($filters['dictionary']) && $project === null, $dirIdx, $absentFrom);
 
         // Counters before the status / text filters, after the dictionary and role filters.
         $role = isset($filters['role']) && $filters['role'] !== '' && $filters['role'] !== null ? (int) $filters['role'] : null;
@@ -1037,12 +1423,18 @@ class SyncActivityService {
      * one CSWeb account (common: one "cspro" account for every tablet). Else
      * the agent is the CSWeb account.
      */
-    private function buildAgents(array $last, array $period, array $contacts, array $labels, array $users, array $dicts, int $now, array $settings, bool $withNever): array {
+    private function buildAgents(array $last, array $period, array $contacts, array $labels, array $users, array $dicts, int $now, array $settings,
+                                 bool $withNever, array $dirIdx = [], array $absentFrom = []): array {
         $tracked = array_flip($settings['tracked_roles']);
         $agents = [];
         $identitiesByAccount = [];
         $syncedAccounts = [];
         $identity = function (?array $info): ?string {
+            // An agent of a project directory: the same person across the
+            // project's dictionaries, accounts and tablets.
+            if ($info !== null && isset($info['directory'], $info['dir_code'])) {
+                return 'dir:' . $info['directory'] . ':' . $info['dir_code'];
+            }
             $code = $info !== null ? trim((string) $info['code']) : '';
             $name = $info !== null ? trim((string) $info['name']) : '';
             if ($code === '' && $name === '') {
@@ -1095,9 +1487,31 @@ class SyncActivityService {
                 }
             }
         }
+        // Directory agents who never sent anything.
+        foreach ($absentFrom as $dir) {
+            foreach ($dirIdx[$dir] ?? [] as $code => $e) {
+                $agents['dir:' . $dir . ':' . $code] ??= ['absent' => $e, 'directory' => $dir];
+            }
+        }
         $rows = [];
         foreach ($agents as $key => $a) {
-            $isDeclared = str_starts_with($key, 'agent:');
+            if (isset($a['absent'])) {
+                $e = $a['absent'];
+                $info = ['code' => $e['raw_code'], 'name' => $e['name'], 'phone' => $e['phone'], 'supervisor' => $e['supervisor'],
+                         'profile' => $e['profile'], 'unit' => $e['unit'], 'tablet' => $e['tablet']];
+                $row = [
+                    'key' => $key, 'declared_agent' => true, 'directory' => $a['directory'], 'directory_label' => $dicts[$a['directory']]['label'] ?? null,
+                    'username' => '', 'accounts' => [], 'full_name' => $e['name'] ?: 'Agent ' . $e['raw_code'],
+                    'phone' => null, 'email' => null, 'role_id' => null, 'role' => null, 'account_missing' => false,
+                    'status' => self::STATUS_NEVER, 'last_time' => null, 'first_time' => null, 'last_device' => null, 'last_device_label' => null,
+                    'devices' => [], 'dictionaries' => [], 'syncs' => 0, 'cases' => 0, 'declared' => $info,
+                    'shared_account' => false, 'shared_with' => 0,
+                ];
+                $row['search'] = mb_strtolower(implode(' ', array_filter([$e['raw_code'], $e['name'], $e['phone'], $e['supervisor'], $e['profile'], $e['unit'], $e['tablet'], $row['directory_label']])));
+                $rows[] = $row;
+                continue;
+            }
+            $isDeclared = str_starts_with($key, 'agent:') || str_starts_with($key, 'dir:');
             $accounts = $a !== null ? array_keys($a['accounts']) : [substr($key, 8)];
             $mainAccount = $a['last_account'] ?? $accounts[0];
             $u = $users[$mainAccount] ?? null;
@@ -1157,13 +1571,17 @@ class SyncActivityService {
                 'dictionaries' => $a !== null ? array_values(array_map(fn($id) => $dicts[$id]['label'] ?? ('#' . $id), array_keys($a['dicts']))) : [],
                 'syncs' => $syncs,
                 'cases' => $cases,
-                'declared' => $info !== null ? ['code' => $info['code'], 'name' => $info['name'], 'phone' => $info['phone'], 'supervisor' => $info['supervisor']] : null,
+                'declared' => $info !== null ? ['code' => $info['code'], 'name' => $info['name'], 'phone' => $info['phone'], 'supervisor' => $info['supervisor'],
+                                                'profile' => $info['profile'] ?? null, 'unit' => $info['unit'] ?? null, 'tablet' => $info['tablet'] ?? null] : null,
+                'directory' => $info['directory'] ?? null,
+                'directory_label' => isset($info['directory']) ? ($dicts[$info['directory']]['label'] ?? null) : null,
                 'shared_account' => $accountShared,
                 'shared_with' => $sharedWith,
             ];
             $row['search'] = mb_strtolower(implode(' ', array_filter([
                 $row['username'], $row['full_name'], $row['phone'], $row['email'], $row['role'], self::fullName($u),
                 $info['code'] ?? null, $info['name'] ?? null, $info['phone'] ?? null, $info['supervisor'] ?? null,
+                $info['profile'] ?? null, $info['unit'] ?? null, $info['tablet'] ?? null, $row['directory_label'],
                 implode(' ', array_column($devices, 'id')), implode(' ', array_filter(array_column($devices, 'label'))),
                 implode(' ', $row['dictionaries']),
             ])));
@@ -1213,7 +1631,8 @@ class SyncActivityService {
                 'dictionaries' => array_values(array_map(fn($id) => $dicts[$id]['label'] ?? ('#' . $id), array_keys($d['dicts']))),
                 'syncs' => $syncs,
                 'cases' => $cases,
-                'declared' => $info !== null ? ['code' => $info['code'], 'name' => $info['name'], 'phone' => $info['phone'], 'supervisor' => $info['supervisor']] : null,
+                'declared' => $info !== null ? ['code' => $info['code'], 'name' => $info['name'], 'phone' => $info['phone'], 'supervisor' => $info['supervisor'],
+                                                'profile' => $info['profile'] ?? null, 'unit' => $info['unit'] ?? null, 'tablet' => $info['tablet'] ?? null] : null,
             ];
             $row['search'] = mb_strtolower(implode(' ', array_filter([
                 $dev, $row['label'], implode(' ', $row['users']), $row['last_user_name'], $row['last_user_phone'],

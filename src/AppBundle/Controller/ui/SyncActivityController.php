@@ -123,13 +123,14 @@ class SyncActivityController extends AbstractController implements TokenAuthenti
                               implode(', ', $r['dictionaries']), $r['syncs'], $r['cases']]);
                     }
                 } else {
-                    $put(['Status', 'Account', 'Full name', 'Phone', 'Email', 'Role', 'Last sync', 'Last device', 'Device name', 'Devices',
-                          'Declared code', 'Declared name', 'Declared phone', 'Declared supervisor', 'Dictionaries', 'Syncs (period)', 'Cases (period)', 'Shared account']);
+                    $put(['Status', 'Agent', 'Agent code', 'Phone', 'Profile', 'Unit', 'Assigned tablet', 'Supervisor', 'Project', 'Account(s)', 'Email', 'Role',
+                          'Last sync', 'Last device', 'Device name', 'Devices', 'Dictionaries', 'Syncs (period)', 'Cases (period)', 'Shared account']);
                     foreach ($rows as $r) {
                         $d = $r['declared'] ?? [];
-                        $put([$statusLabel[$r['status']], $r['username'], $r['full_name'], $r['phone'], $r['email'], $r['role'], $fmt($r['last_time']),
-                              $r['last_device'], $r['last_device_label'], count($r['devices']), $d['code'] ?? '', $d['name'] ?? '', $d['phone'] ?? '',
-                              $d['supervisor'] ?? '', implode(', ', $r['dictionaries']), $r['syncs'], $r['cases'], $r['shared_account'] ? 'yes' : '']);
+                        $put([$statusLabel[$r['status']], $r['full_name'], $d['code'] ?? '', $r['phone'] ?? ($d['phone'] ?? ''), $d['profile'] ?? '', $d['unit'] ?? '',
+                              $d['tablet'] ?? '', $d['supervisor'] ?? '', $r['directory_label'] ?? '', $r['username'], $r['email'], $r['role'], $fmt($r['last_time']),
+                              $r['last_device'], $r['last_device_label'], count($r['devices']), implode(', ', $r['dictionaries']), $r['syncs'], $r['cases'],
+                              $r['shared_account'] ? 'yes' : '']);
                     }
                 }
             }
@@ -152,6 +153,7 @@ class SyncActivityController extends AbstractController implements TokenAuthenti
                 'settings' => $s,
                 'roles' => $this->activity->roles(),
                 'dictionaries' => array_values($this->activity->dictionaries()),
+                'projects' => $this->activity->projects(),
                 'canEdit' => $this->isGranted('ROLE_SETTINGS_ALL'),
             ]);
         } catch (\Throwable $e) {
@@ -208,6 +210,25 @@ class SyncActivityController extends AbstractController implements TokenAuthenti
         }
     }
 
+    /** Project of a data dictionary: automatic, none, or a directory and its agent code variable. */
+    #[Route('/sync-activity/link', name: 'syncActivityLink', methods: ['POST'])]
+    public function saveLink(Request $request): Response {
+        $this->denyAccessUnlessGranted('ROLE_SETTINGS_ALL');
+        try {
+            $b = $this->body($request);
+            $auto = ($b['mode'] ?? 'auto') === 'auto';
+            $dir = isset($b['directory']) && $b['directory'] !== '' && $b['directory'] !== null ? (int) $b['directory'] : null;
+            $this->activity->saveLink((int) ($b['dictionary'] ?? 0), $auto, $dir, isset($b['item']) ? (string) $b['item'] : null);
+            $this->activity->refresh(3.0);
+            return $this->json(['ok' => true, 'projects' => $this->activity->projects()]);
+        } catch (\InvalidArgumentException $e) {
+            return $this->json(['message' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
+        } catch (\Throwable $e) {
+            $this->logger->error('Sync activity: failed saving the project link', ['context' => (string) $e]);
+            return $this->json(['message' => $e->getMessage()], Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+    }
+
     #[Route('/sync-activity/device-label', name: 'syncActivityDeviceLabel', methods: ['POST'])]
     public function deviceLabel(Request $request): Response {
         $this->denyAccessUnlessGranted('ROLE_SETTINGS_ALL');
@@ -239,6 +260,7 @@ class SyncActivityController extends AbstractController implements TokenAuthenti
         $status = (string) $q->get('status', '');
         return [
             'dictionary' => $q->get('dictionary') !== null && $q->get('dictionary') !== '' ? (int) $q->get('dictionary') : null,
+            'project' => $q->get('project') !== null && $q->get('project') !== '' ? (int) $q->get('project') : null,
             'period' => in_array($period, ['today', '7d', '30d', 'all'], true) ? $period : '7d',
             'status' => isset(self::STATUS_ORDER[$status]) ? $status : null,
             'role' => $q->get('role') !== null && $q->get('role') !== '' ? (int) $q->get('role') : null,
