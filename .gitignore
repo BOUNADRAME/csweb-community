@@ -42,3 +42,4 @@ node_modules/
 
 # Screenshots for documentation (local only, not versioned)
 screenshots/
+.env.before-update
