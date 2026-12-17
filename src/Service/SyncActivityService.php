@@ -702,11 +702,35 @@ class SyncActivityService {
         return null;
     }
 
+    /**
+     * Value sets and values as objects. Some dictionaries (converted from
+     * older versions) carry them as plain arrays: those are skipped rather
+     * than stopping the whole refresh.
+     */
+    private static function valueSetsOf(object $item): array {
+        try {
+            return array_values(array_filter((array) ($item->getValueSets() ?? []), 'is_object'));
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
+    private static function valuesOf(object $vs): array {
+        try {
+            return array_values(array_filter((array) ($vs->getValues() ?? []), fn($v) => is_object($v) && method_exists($v, 'getValuePairs')));
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
     /** Label of $value in the item's value set, if any. */
     private static function valueLabel(object $item, string $value): ?string {
-        foreach ($item->getValueSets() ?? [] as $vs) {
-            foreach ($vs->getValues() ?? [] as $val) {
+        foreach (self::valueSetsOf($item) as $vs) {
+            foreach (self::valuesOf($vs) as $val) {
                 foreach ($val->getValuePairs() ?? [] as $pair) {
+                    if (!is_object($pair)) {
+                        continue;
+                    }
                     $from = trim((string) $pair->getFrom());
                     $to = trim((string) $pair->getTo());
                     if ($from === '') {
@@ -726,12 +750,12 @@ class SyncActivityService {
 
     /** Number of values of the item's first value set that carry a label. */
     private static function labelledValues(object $item): int {
-        $sets = $item->getValueSets() ?? [];
+        $sets = self::valueSetsOf($item);
         if (!$sets) {
             return 0;
         }
         $n = 0;
-        foreach (reset($sets)->getValues() ?? [] as $val) {
+        foreach (self::valuesOf(reset($sets)) as $val) {
             if (trim((string) $val->getLabel()) !== '' && !$val->getSpecial()) {
                 $n++;
             }
@@ -1040,6 +1064,18 @@ class SyncActivityService {
             if ($this->getSetting('dir_stamp:' . $dirId) === $stamp) {
                 continue;
             }
+            try {
+                $this->readDirectory($dirId, $table, $spec, $stamp);
+            } catch (\Throwable $e) {
+                $this->logger->warning("Sync activity: agents directory $dirId could not be read: " . $e->getMessage());
+            }
+        }
+        // Directories that are no longer directories.
+        $ids = $known ? implode(',', array_map('intval', $known)) : '0';
+        $this->pdo->exec('DELETE FROM `' . self::T_DIRECTORY . "` WHERE `dictionary_id` NOT IN ($ids)");
+    }
+
+    private function readDirectory(int $dirId, string $table, array $spec, string $stamp): void {
             $cands = $this->candidateItems($this->loadDictionary($dirId)['dict']);
             $rows = [];
             foreach ($this->pdo->fetchCol("SELECT `questionnaire` FROM `$table` WHERE `deleted` = 0 LIMIT 100000") as $blob) {
@@ -1054,8 +1090,12 @@ class SyncActivityService {
                 $v = $this->extractAgentValues($dirId, $case, array_merge($spec['fields'], ['code' => null]));
                 $x = [];
                 foreach ($spec['extra'] as $k => $item) {
-                    $val = $item !== null ? self::valueIn($case, $cands[$item]) : null;
-                    $x[$k] = $val !== null ? (self::valueLabel($cands[$item]['item'], $val) ?? $val) : null;
+                    try {
+                        $val = $item !== null ? self::valueIn($case, $cands[$item]) : null;
+                        $x[$k] = $val !== null ? (self::valueLabel($cands[$item]['item'], $val) ?? $val) : null;
+                    } catch (\Throwable $e) {
+                        $x[$k] = null;
+                    }
                 }
                 $rows[self::normCode($raw)] = [$dirId, mb_substr(self::normCode($raw), 0, 191), $this->clip($raw), $this->clip($v['name']),
                     $this->clip($v['phone']), $this->clip($v['supervisor']), $this->clip($x['profile']), $this->clip($x['unit']), $this->clip($x['tablet'])];
@@ -1074,10 +1114,6 @@ class SyncActivityService {
                 throw $e;
             }
             $this->putSetting('dir_stamp:' . $dirId, $stamp);
-        }
-        // Directories that are no longer directories.
-        $ids = $known ? implode(',', array_map('intval', $known)) : '0';
-        $this->pdo->exec('DELETE FROM `' . self::T_DIRECTORY . "` WHERE `dictionary_id` NOT IN ($ids)");
     }
 
     /** First word of a dictionary name: PRAPS2 for PRAPS2_ENTRETIEN_DICT. */
